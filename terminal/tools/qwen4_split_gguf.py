@@ -75,15 +75,37 @@ def merged_splits(meta: dict) -> dict:
     return out
 
 
+def read_meta(path: Path) -> tuple[dict, "object | None"]:
+    """The model metadata of one GGUF file (the KV pairs without the GGUF.* / split.* ones) and its reader.  An
+    unreadable file gives ({}, None): a plain 'not a qwen4exp file', never a traceback (setup passes an external
+    repository's shards, which may keep the metadata in one file and the tensors in another)."""
+    try:
+        r = gguf.GGUFReader(str(path))
+    except Exception:                              # noqa: BLE001 - a broken or partial file is one plain sentence
+        return {}, None
+    meta = {k: f.contents() for k, f in r.fields.items() if not k.startswith("GGUF.") and not k.startswith("split.")}
+    return meta, r
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--gguf", required=True, help="the model's shard 1")
     ap.add_argument("--out", required=True)
+    ap.add_argument("--meta-from", default=None, help="another file of the same repository that holds the model metadata (an external repository may keep it in shard 1 and the tensors in shard 2)")
+    ap.add_argument("--also", action="append", default=[], help="another file of the same repository that holds tensors too (an external repository may spread them over several shards)")
     a = ap.parse_args()
     src = Path(a.gguf)
     r = gguf.GGUFReader(str(src))
     meta = {k: f.contents() for k, f in r.fields.items() if not k.startswith("GGUF.")}
     arch = meta.get("general.architecture")
+    meta_from_fields: dict = {}
+    if arch is None and a.meta_from:                  # this shard has no metadata: read the repository's other file
+        meta2, _r2 = read_meta(Path(a.meta_from))
+        if meta2:
+            meta = meta2
+            arch = meta.get("general.architecture")
+            meta_from_fields = {k: f for k, f in _r2.fields.items() if not k.startswith("GGUF.") and not k.startswith("split.")}
+            print("metadata read from %s" % a.meta_from)
     if arch != "qwen4exp":
         print("this is %r, not a qwen4exp file" % (arch,))
         return 1
@@ -99,7 +121,8 @@ def main() -> int:
     w = gguf.GGUFWriter(a.out, arch="qwen4exp")
     w.data_alignment = r.alignment
     written = 0
-    for key, f in r.fields.items():
+    src_keys = {**meta_from_fields, **dict(r.fields)} if a.meta_from else dict(r.fields)     # an external repository: the metadata may live in the other file (--meta-from)
+    for key, f in src_keys.items():
         # The output is one shard: split.count / split.no / split.tensors.count of the source would make the
         # engine and the packer look for shards beside it.
         if key.startswith("GGUF.") or key == "general.architecture" or key.startswith("split."):
@@ -115,9 +138,11 @@ def main() -> int:
             val = list(val)[:trunk]
         w.add_key_value(key, val, vtype, subtype)
 
-    for t in r.tensors:
-        if t.name.startswith(drop_prefix) or t.name == "per_layer_token_embd.weight":
+    seen = set()
+    for t in list(r.tensors) + [t for extra in a.also for t in gguf.GGUFReader(str(extra)).tensors]:     # an external repository: its tensors may sit in another shard (--also)
+        if t.name.startswith(drop_prefix) or t.name == "per_layer_token_embd.weight" or t.name in seen:
             continue
+        seen.add(t.name)
         data = t.data
         if t.name in splits:
             rows = int(t.shape[1]) if len(t.shape) > 1 else 1

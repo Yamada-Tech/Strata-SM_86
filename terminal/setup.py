@@ -1175,6 +1175,10 @@ def ask(question, choices, default, yes, shown=None):
             return default
         if a.lower() in [c.lower() for c in choices]:
             return next(c for c in choices if c.lower() == a.lower())
+        if a.lstrip("- ").lower() in ("url", "u", "h", "http", "https"):
+            return "url"                               # the external-repository answer, with or without a leading "-": ask() returns the bare marker
+        if a.lstrip("- ").lower().startswith(("http://", "https://", "hf:")):
+            return "url:" + a.lstrip("- ")             # a Hugging Face page URL (or hf:owner/repo) typed at any menu: the caller takes the URL itself
         say(f"  please answer one of: {', '.join(choices)}")
 
 
@@ -9866,11 +9870,13 @@ def write_run_script(model, cfg_path, port, open_browser=True):
     home().mkdir(parents=True, exist_ok=True)           # #7012: the Terminal's install folder may not exist yet
     if WIN:
         script = home() / f"run-{model.lower()}.bat"
+        script.parent.mkdir(parents=True, exist_ok=True)      # the folder may be nested (run-<tag>/<name>.bat) and may not exist yet
         script.write_bytes(("@echo off\r\ntitle Strata " + model + "\r\ncd /d \"" + str(ROOT) + "\"\r\n" +
                             " ".join(f'"{x}"' for x in serve) + "\r\nif errorlevel 1 pause\r\n").encode("utf-8"))
         # bytes, not text: the \r\n is written here, and text mode on Windows would turn each one into \r\r\n (#1939)
     else:
         script = home() / f"run-{model.lower()}.sh"
+        script.parent.mkdir(parents=True, exist_ok=True)
         script.write_text("#!/bin/sh\ncd \"" + str(ROOT) + "\"\nexec " + " ".join(f'"{x}"' for x in serve) + "\n",
                           encoding="utf-8")
         script.chmod(0o755)
@@ -11705,22 +11711,34 @@ def qwen4_gguf_download_gb(vision: bool = True, mtp: bool = True, loop: bool = F
 
 def qwen4_gguf_advise(vram_gib, ram_gib, *, unified: bool = False, ctx=None, vision: bool = True, mtp: bool = True, loop: bool = False, disk_free_gb=None, kv: str | None = None, build: str | None = None) -> dict:
     """Where a GGUF build (default UD-Q4_K_XL) lives on this PC, the same answer as qwen4_fit.advise gives for the other builds (the rule never recommends these builds): the trunk on the card, what does not fit
-    in RAM, the PLE table (shard 2) in RAM or in the one pool.  Estimates (qwen4_fit.GGUF_*) where a file has no pin."""
+    in RAM, the PLE table (shard 2) in RAM or in the one pool.  Estimates (qwen4_fit.GGUF_*) where a file has no pin.  `build` may also be an external repository's key (an `hf:owner/repo` or a page URL,
+    qwen4_family.external_repo): the same rule on the repository's own listing, named by the repository instead of a pinned quant."""
     F = qwen4_fit
+    ext = qwen4_family.external_repo(build)
+    shown = ext or build
     build = build if build in qwen4_family.GGUF_BUILDS else qwen4_family.GGUF_BUILD
-    need, ram_need, mode = F.gguf_plan(vram_gib, ram_gib, unified=unified, ctx=ctx, mtp=mtp, loop=loop, kv=kv or qwen4_family.kv_default(build), build=build)       # the one rule (qwen4_fit.gguf_plan)
+    if ext:
+        listing = qwen4_ext_listing(ext) or {}                               # the repository's own two shards (and the picture reader)
+        need = (listing["shard1"][1] + listing["shard2"][1]) / F.GIB + F.kv_gib(ctx, kv=kv) + F.WORK_GIB      # the same rule as gguf_plan on the real sizes
+        ple = 0.0
+        mode = "resident" if (vram_gib or 0.0) >= need else "hybrid"         # the card holds it whole, else the part that does not fit is read from RAM
+        vram_floor = F.gguf_vram_min_gib(build)
+    else:
+        listing = {}
+        need, ram_need, mode = F.gguf_plan(vram_gib, ram_gib, unified=unified, ctx=ctx, mtp=mtp, loop=loop, kv=kv or qwen4_family.kv_default(build), build=build)       # the one rule (qwen4_fit.gguf_plan)
+        vram_floor = F.gguf_vram_min_gib(build)
     warnings = []
     if mode == "drive":
-        warnings.append(f"{build} needs about {ram_need:.0f} GiB of memory in all (video memory and RAM together); this PC has less, so it may not load or may be very slow. A smaller build is better here.")
-    elif not unified and vram_gib and vram_gib < F.gguf_vram_min_gib(build):
+        warnings.append(f"{shown} needs about {need + ple:.0f} GiB of memory in all (video memory and RAM together); this PC has less, so it may not load or may be very slow. A smaller build is better here.")
+    elif not unified and vram_gib and vram_gib < vram_floor:
         slots = F.gguf_expert_slots(vram_gib)
-        warnings.append(f"A card of {vram_gib:.0f} GB holds only part of {build}" + (f" (about {slots} of the {F.GGUF_EXPERT_SLOTS_TOTAL} expert slots)" if slots else "") + "; the rest of the model is read from RAM, which is slower.")
+        warnings.append(f"A card of {vram_gib:.0f} GB holds only part of {shown}" + (f" (about {slots} of the {F.GGUF_EXPERT_SLOTS_TOTAL} expert slots)" if slots else "") + "; the rest of the model is read from RAM, which is slower.")
     if not unified and ram_gib is not None and float(ram_gib) < F.GGUF_RAM_NEED_GIB and mode != "drive":
-        warnings.append(f"{build} runs best with about {F.GGUF_RAM_NEED_GIB:.0f} GB of RAM (the experts that do not fit the card and the 10.7 GiB PLE table are held there); this PC has {float(ram_gib):.0f} GB, so it may be slow.")
-    dl = qwen4_gguf_download_gb(vision, mtp, loop, build)
+        warnings.append(f"{shown} runs best with about {F.GGUF_RAM_NEED_GIB:.0f} GB of RAM (the experts that do not fit the card and the 10.7 GiB PLE table are held there); this PC has {float(ram_gib):.0f} GB, so it may be slow.")
+    dl = qwen4_gguf_download_gb(vision, mtp, loop, build if not ext else ext)
     if disk_free_gb is not None and disk_free_gb < dl + F.DISK_MARGIN_GB:
         warnings.append(f"The download is {dl:.1f} GB and the disk has {disk_free_gb:.1f} GB free; free some space first.")
-    return {"build": build, "ple": None, "mode": mode, "mode_words": F.MODE_WORDS[mode], "vram_need_gib": round(need, 2), "ram_need_gib": round(ram_need, 2),
+    return {"build": shown, "ple": None, "mode": mode, "mode_words": F.MODE_WORDS[mode], "vram_need_gib": round(need, 2), "ram_need_gib": round(need, 2),
             "download_gb": round(dl, 2), "files": qwen4_family.gguf_files_of(vision, build=build), "warnings": warnings, "recommended": F.recommend(vram_gib, ram_gib, unified=unified, ctx=ctx), "backend": None}
 
 
@@ -11747,16 +11765,18 @@ def qwen4_gguf_urls(role: str, build: str | None = None) -> list:
 # ---- external repositories (--model hf:owner/repo or a Hugging Face page URL): the files come from that repository ----
 _EXT_LISTING: dict = {}                             # the resolved listing of this run, by repository: {"owner/repo": {role: (name, size, url), "_base": resolve URL, "_variants": tuple}}
 _EXT_CHOICE: dict = {}                             # the variant asked for this run: {"repo": "owner/repo", "variant": name}
+_EXT_WHY: dict = {}                                # why the last qwen4_ext_listing call gave nothing: {"repo": ..., "text": sentence}, read by the caller's fail()
 
 
 def qwen4_ext_listing(model: str | None, variant: str | None = None) -> dict | None:
     """The model files of an external repository (`--model hf:owner/repo[#<variant>]` or a Hugging Face page URL; qwen4_family.external_repo / external_variant):
     {"shard1"|"shard2"|"mmproj": (name, size, url), "_base": <resolve/ URL>, "_variants": tuple}.  Read once, with the repository's own variant when the
     person did not name one (the only variant; several: the first by name order, said, and `#<variant>` names another).  None when the repository holds no
-    GGUF or cannot be reached (the caller fails with one plain sentence)."""
+    installable GGUF or cannot be reached (the reason goes into _EXT_WHY; the caller fails with one plain sentence)."""
     repo = qwen4_family.external_repo(model)
     if not repo:
         return None
+    _EXT_WHY.clear()
     variant = variant or qwen4_family.external_variant(model)        # `hf:owner/repo#<variant>`
     key = repo + "#" + variant if variant else repo
     if key in _EXT_LISTING:
@@ -11773,31 +11793,40 @@ def qwen4_ext_listing(model: str | None, variant: str | None = None) -> dict | N
         if s.name.lower().endswith(".gguf"):
             gguf.setdefault(qs.variant_of(s.name), {})[s.name] = (s.size, s.url or f"{hf_endpoint()}/{repo}/resolve/main/{s.name}")
     if not gguf:
+        _EXT_WHY.update(repo=repo, text="holds no GGUF files at all")
         return None
     # the shards come as one variant (the repository's own); the picture reader (mmproj-*.gguf) is its own variant, taken whatever variant the shards come from
     mmproj = {n: v for n, v in gguf.items() if n.lower().startswith("mmproj")}
     shards = {n: v for n, v in gguf.items() if not n.lower().startswith("mmproj")}
     if not shards:
+        _EXT_WHY.update(repo=repo, text="holds a picture reader (mmproj) but no model shards")
         return None
+    def has_shards(names: list) -> bool:
+        """Does a variant carry at least one -0000N-of- shard (a plain file like the mtp- sidecar is not one)?"""
+        return any(re.search(r"-0000(\d+)-of-", n.lower()) for n in names)
+
     want = (variant or "").strip()
-    if want and want in shards:
+    if want and want in shards and has_shards(list(shards[want])):
         pass
-    elif len(shards) == 1:
+    elif len(shards) == 1 and has_shards(list(next(iter(shards.values())))):
         want = next(iter(shards))
     elif want:
         fail(f"{repo} has no {variant} build", "variants: " + ", ".join(sorted(shards)))
     else:
-        want = sorted(shards)[0]
+        want = next((v for v in sorted(shards) if has_shards(list(shards[v]))), sorted(shards)[0])
         say(f"  {repo}: using its {want} variant (the first of {', '.join(sorted(shards))}; name another with --model {qwen4_family.external_repo(model)}#<variant>).")
     _EXT_CHOICE.clear()
     _EXT_CHOICE.update(repo=repo, variant=want)
     chosen: dict = {"_base": f"{hf_endpoint()}/{repo}/resolve/main", "_variants": tuple(sorted(gguf))}
-    for name, (size, url) in shards[want].items():             # the repository's own file names and sizes: shard 1 = -00001-of-, shard 2 = -00002-of-
+    for name, (size, url) in shards[want].items():             # the repository's own file names and sizes: shard 1 = -00001-of-, shard 2 = -00002-of- (any -0000N-of-0000M, not only M=2)
         low = name.lower()
-        if low.endswith("-00001-of-00002.gguf") or ("-00001-of-" in low and low.endswith(".gguf")):
+        if low.endswith(".gguf") and "-00001-of-" in low:
             chosen["shard1"] = (name, size, url)
-        elif low.endswith("-00002-of-00002.gguf"):
+        elif low.endswith(".gguf") and "-00002-of-" in low:
             chosen["shard2"] = (name, size, url)
+        elif low.endswith(".gguf") and re.search(r"-0000(\d+)-of-", low) and int(re.search(r"-0000(\d+)-of-", low).group(1)) > 2:
+            chosen.setdefault("shard3", []).append((name, size, url))       # more shards (TheBi11iona1re's -00003-of-00003 holds tensors too): the split tool reads them all
+            chosen["shard3"].sort()
     for vname, files in sorted(mmproj.items()):                # the first picture reader of the repository (usually one)
         for name, (size, url) in files.items():
             if name.lower().endswith(".gguf"):
@@ -11805,8 +11834,16 @@ def qwen4_ext_listing(model: str | None, variant: str | None = None) -> dict | N
                 break
         if "mmproj" in chosen:
             break
-    if "shard1" not in chosen or "shard2" not in chosen:
-        return None                                              # not a 2-shard GGUF set: not the shape the install path downloads
+    roles = ("shard1", "shard2", "mmproj") if "shard3" not in chosen else ("shard1", "shard2", "mmproj", "shard3")
+    if all(r in chosen for r in ("shard1", "shard2")):              # shard 1 + shard 2 (and any extra shards, and an optional mmproj): a whole variant, no partial set
+        pass
+    elif len(chosen) == 1:                        # only one of the two shards seen: say which, not a bare "none"
+        have = next(iter(shards))[0]
+        _EXT_WHY.update(repo=repo, text=f"holds only {have}, not the full two-shard set of a variant")
+    else:
+        _EXT_WHY.update(repo=repo, text=("holds its GGUFs in " + ", ".join(sorted(shards))
+                                         + ", which is not the two-shard (-00001-of-, -00002-of-) shape the install downloads"))
+        return None
     _EXT_LISTING[key] = chosen
     return chosen
 
@@ -11815,6 +11852,9 @@ def qwen4_ext_base(model: str | None) -> str:
     """The resolve/ folder of an external repository (`--model hf:owner/repo`), as the download URLs are built."""
     repo = qwen4_family.external_repo(model)
     return f"{hf_endpoint()}/{repo}/resolve/main" if repo else ""
+
+
+_SOURCE_PICK: dict = {}                            # the Download source pick of this run, measured once by qwen4_pick_source (a per-run cache, like _EXT_LISTING)
 
 
 def qwen4_pick_source(hf_url: str, ms_url_: str, size: int | None) -> dict:
@@ -11862,6 +11902,16 @@ def qwen4_gguf_have(a, dst: Path, size) -> bool:
     if not dst.is_file() or dst.with_name(dst.name + ".part").exists():
         return False
     return bool(done(dst) or getattr(a, "gguf_dir", None) or size is None or dst.stat().st_size == size)
+
+
+def qwen4_ext_trunk(model: str) -> str:
+    """The prepared trunk view's file name of an external repository (`--model hf:owner/repo` or a page URL):
+    `trunk40-<owner>-<repo>.gguf`, the same shape as qwen4_family.gguf_trunk_view but named after the repository -
+    one folder may hold models from several repositories, and the pinned quant's trunk40.gguf belongs to none of
+    them.  (A pinned quant's own view is gguf_trunk_view; a shared folder keeps every one.)"""
+    repo = qwen4_family.external_repo(model) or ""
+    safe = re.sub(r"[^A-Za-z0-9._-]+", "-", repo).strip("-").lower()
+    return qwen4_family.GGUF_TRUNK_VIEW.replace(".gguf", f"-{safe}.gguf")
 
 
 def qwen4_gguf_own_file(role: str, folder: Path, build: str | None = None) -> Path | None:
@@ -11973,6 +12023,21 @@ def qwen4_gguf_fetch(a, role: str, folder: Path, own: bool, build: str | None = 
     return dst
 
 
+def qwen4_gguf_fetch_ext(a, row, folder: Path, own: bool, model: str | None) -> Path:
+    """One extra shard of an external repository (a `-0000N-of-` beyond shard 2: the repository keeps its tensors
+    over more than one file).  Same name and real size as the download, size-checked only; `row` is the listing's
+    (name, size, url)."""
+    name, size = row[0], row[1]
+    dst = folder / name
+    if qwen4_gguf_have(a, dst, size):
+        ok(f"{name} already downloaded")
+    else:
+        download(row[2] if len(row) > 2 else qwen4_gguf_urls("shard1", model)[0], dst, name, expect=(size, None) if size else None)
+    if size is not None and dst.stat().st_size != size:
+        fail(f"{name} is {dst.stat().st_size:,} bytes, not the {size:,} the repository lists", "delete it and run this again")
+    return dst
+
+
 def qwen4_gguf_tool(rel: str, what: str, build: str | None = None) -> Path:
     """A preparation tool of a GGUF build (tools/qwen4_split_gguf.py, tools/mtp_qwen4_rt.py): its path, or one plain sentence and a stop when this Strata does not have it."""
     p = ROOT / rel
@@ -11996,16 +12061,75 @@ def prepared_again(path: Path, tool: str) -> bool:
     return True
 
 
-def qwen4_gguf_prepare(folder: Path, shard1: Path, pack: Path, build: str | None = None) -> Path:
-    """Step 6 of a GGUF build: the 40-block trunk view (tools/qwen4_split_gguf.py writes it beside the shards; its own name per quant, qwen4_family.gguf_trunk_view), then the pack (tools/iq_pack.py: the experts
-    as the GGUF stores them, and the tokenizer).  Each is skipped when it is already there.  Returns the trunk file."""
-    trunk = folder / qwen4_family.gguf_trunk_view(build)
+def qwen4_trunk_meta_is_arch(path: Path) -> bool:
+    """Does `path`'s metadata name the qwen4exp architecture (what tools/qwen4_split_gguf.py reads)?  A pinned
+    build's shard 1 does; an external repository may keep the metadata in shard 1 and the tensors in shard 2."""
+    try:
+        if str(ROOT / "tools") not in sys.path:
+            sys.path.insert(0, str(ROOT / "tools"))
+        from _paths import gguf_lib
+        meta = {k: f.contents() for k, f in gguf_lib().GGUFReader(str(path)).fields.items() if not k.startswith("GGUF.")}
+        return meta.get("general.architecture") == "qwen4exp"
+    except Exception:                              # noqa: BLE001 - an unreadable header is not a failure
+        return False
+
+
+def qwen4_trunk_has_tensors(path: Path) -> bool:
+    """Does a prepared trunk view hold tensors at all (a header-only file is 10.9 MB of metadata, no tensors: the
+    split of an empty shard 1).  Never raises: an unreadable file counts as holding tensors, so nothing is rebuilt by accident."""
+    try:
+        if str(ROOT / "tools") not in sys.path:
+            sys.path.insert(0, str(ROOT / "tools"))
+        from _paths import gguf_lib
+        return len(gguf_lib().GGUFReader(str(path)).tensors) > 0
+    except Exception:                              # noqa: BLE001 - an unreadable header is not a failure
+        return True
+
+
+def ext_shard1_empty(shard1: Path, shard2: Path | None) -> bool:
+    """True when `shard1` is a header-only file and the tensors sit in the other shards (an external repository's
+    own split: e.g. TheBi11iona1re's OBLITERATED variant carries its metadata in shard 1, blocks 0-32 in shard 2 and
+    blocks 33-39 in shard 3).  A pinned Unsloth build never hits this: its shard 1 holds the trunk tensors itself."""
+    if shard2 is None:
+        return False
+    try:
+        if str(ROOT / "tools") not in sys.path:
+            sys.path.insert(0, str(ROOT / "tools"))
+        from _paths import gguf_lib
+        gguf = gguf_lib()
+        return len(gguf.GGUFReader(str(shard1)).tensors) == 0
+    except Exception:                              # noqa: BLE001 - an unreadable header is not a failure: shard 1 is used as it is
+        return False
+
+
+def qwen4_gguf_prepare(folder: Path, shard1: Path, pack: Path, build: str | None = None, trunk_name: str | None = None, shard2: Path | None = None, shard3: Path | None = None) -> Path:
+    """Step 6 of a GGUF build: the 40-block trunk view (tools/qwen4_split_gguf.py writes it beside the shards; its own name per quant, qwen4_family.gguf_trunk_view, or an external repository's own name,
+    `trunk_name`), then the pack (tools/iq_pack.py: the experts as the GGUF stores them, and the tokenizer).  Each is skipped when it is already there.  `shard2`/`shard3`: an external repository may hold
+    its tensors over several shards, with the metadata in one and the tensors in others (ext_shard1_empty, qwen4_ext_split); the trunk is read from the shards that hold them.  Returns the trunk file."""
+    trunk = folder / (trunk_name or qwen4_family.gguf_trunk_view(build))
+    source = shard1
+    if ext_shard1_empty(shard1, shard2):                        # an external repository: shard 1 header-only, the tensors in shard 2
+        source = shard2
+    meta_from = shard1 if source == shard2 else None            # the tool reads one file: a metadata-only shard 1 with tensors in shard 2 needs the metadata from the other one
     prepared_again(trunk, "qwen4_split_gguf")             # made by an older output of the tool than this Strata accepts (strata_control/prepared_files.py): made again
-    if not (trunk.is_file() and trunk.stat().st_size > 0 and trunk.stat().st_mtime >= shard1.stat().st_mtime):
+    if not (trunk.is_file() and trunk.stat().st_size > 0 and qwen4_trunk_has_tensors(trunk) and trunk.stat().st_mtime >= source.stat().st_mtime):
         say("  Preparing the trunk view of the model for the engine (a few minutes, one time) ...")
-        run([sys.executable, str(qwen4_gguf_tool(qwen4_family.GGUF_SPLIT_TOOL, "prepares the " + (build or qwen4_family.GGUF_BUILD) + " file for the engine", build)), "--gguf", str(shard1), "--out", str(trunk)])
+        cmd = [sys.executable, str(qwen4_gguf_tool(qwen4_family.GGUF_SPLIT_TOOL, "prepares the " + (build or qwen4_family.GGUF_BUILD) + " file for the engine", build)), "--gguf", str(source), "--out", str(trunk)]
+        if meta_from:
+            cmd += ["--meta-from", str(meta_from)]
+        for p in ([shard2] if source == shard1 else []) + list(shard3 or []):      # an external repository: its tensors may sit in the other shards
+            cmd += ["--also", str(p)]
+        run(cmd)
         prepared_files.stamp(trunk, "qwen4_split_gguf")
     prepared_again(pack, "iq_pack")
+    if (trunk.is_file() and not qwen4_trunk_has_tensors(trunk)):
+        say(f"  {trunk.name} holds no tensors (an earlier run wrote it from a header-only shard); removing it and making it again ...")
+        prepared_files.stamp_path(trunk).unlink(missing_ok=True)
+        try:
+            trunk.unlink()
+        except OSError as e:
+            warn(f"could not remove the empty {trunk.name} ({e.strerror or e}): the install cannot continue here")
+            raise SystemExit(1)
     if not (pack / "native_experts.txt").exists() or not (pack / "tokenizer" / "vocab.json").exists():
         run([sys.executable, str(ROOT / "tools" / "iq_pack.py"), "--gguf", str(trunk), "--out", str(pack), "--compat-bf16"])
         prepared_files.stamp(pack, "iq_pack")
@@ -12135,11 +12259,25 @@ def install_qwen4_gguf(a, family, fam, gpu, hip, amd, cuda_tk, port, adopted, *,
     if ple_asked:
         warn(f"--ple does not apply to {model}: its second file holds the PLE table")
     ext_repo = qwen4_family.external_repo(model)
+    ext_listing = qwen4_ext_listing(model) if ext_repo else None                 # an external repository: the files it lists, not the pinned table
+    ext_variant = (qwen4_family.external_variant(model) or _EXT_CHOICE.get("variant") or (ext_listing or {}).get("_variants", (None,))[0]) if ext_repo else None   # the repository's own variant the shards come from (what qwen4_ext_listing picked)
+    size_model = ext_variant or model                                             # qwen4_fit knows the .strata builds; an external repository has no pinned size: the variant's own name goes in (the GGUF default stands, the step-down skips its memory test)
+    ext_shard1 = ext_listing["shard1"][1] if ext_listing else None               # an external repository's own shard-1 size (bytes); the pinned builds carry theirs in qwen4_fit.GGUF_QUANTS
     kv = kv or qwen4_family.kv_default(model)
     kv_wanted = kv
-    kv, _stepped = qwen4_fit.kv_step_down(model, ctx, vram_gib if not unified else None, ram_gib, kv=kv, chosen=bool(getattr(a, "kv", None)), unified=unified, mtp=mtp_mode != "off", loop=loop_on, ready=qwen4_family.kv_choices(qwen4_family.GGUF_BUILD, backend))
+    if ext_repo:                                                    # an external repository: qwen4_fit's pinned tables do not know it, so the K/V step-down measures its own GGUF shape (the GGUF default stands; only the memory test is replaced)
+        kv_wanted = kv.lower()
+        if getattr(a, "kv", None) or kv_wanted not in qwen4_fit.KV_STEP_ORDER_GGUF:
+            kv, _stepped = kv_wanted, False
+        else:
+            kv, _stepped = next(((w, w != kv_wanted) for w in qwen4_fit.KV_STEP_ORDER_GGUF
+                                 if qwen4_fit.gguf_plan(vram_gib if not unified else None, ram_gib, unified=unified, ctx=ctx,
+                                                        mtp=mtp_mode != "off", loop=loop_on, kv=w)[2] != "drive"),
+                                (kv_wanted, False))
+    else:
+        kv, _stepped = qwen4_fit.kv_step_down(size_model, ctx, vram_gib if not unified else None, ram_gib, kv=kv, chosen=bool(getattr(a, "kv", None)), unified=unified, mtp=mtp_mode != "off", loop=loop_on, ready=qwen4_family.kv_choices(qwen4_family.GGUF_BUILD, backend))
     if _stepped:
-        say("  " + qwen4_fit.kv_step_note(model, kv_wanted, kv, ctx))
+        say("  " + qwen4_fit.kv_step_note(size_model, kv_wanted, kv, ctx))
     adv = qwen4_gguf_advise(vram_gib if not unified else None, ram_gib, unified=unified, ctx=ctx, vision=vision, mtp=mtp_mode != "off", loop=loop_on, kv=kv, build=ext_repo or model)
     say()
     say("  " + (ext_repo + " (an external repository: the files come from it, not from Strata's pinned table)" if ext_repo else qwen4_family.gguf_about(model)) + ".")
@@ -12147,7 +12285,6 @@ def install_qwen4_gguf(a, family, fam, gpu, hip, amd, cuda_tk, port, adopted, *,
         warn(w)
     left = 0.0
     roles = ["shard1", "shard2", "mmproj"]                                        # the drafter is built, not downloaded (qwen4_gguf_mtp_rt); the picture file comes with the model whatever the box says
-    ext_listing = qwen4_ext_listing(model) if ext_repo else None                 # an external repository: the files it lists, not the pinned table
     files = (qwen4_family.external_files({r: ext_listing[r] for r in ("shard1", "shard2", "mmproj") if r in ext_listing}, ext_listing["_base"])
              if ext_listing else qwen4_family.gguf_files(model))
     if ext_listing and "mmproj" not in ext_listing:
@@ -12158,6 +12295,7 @@ def install_qwen4_gguf(a, family, fam, gpu, hip, amd, cuda_tk, port, adopted, *,
         if own and not qwen4_gguf_have(a, p, files[r][1]):
             p = qwen4_gguf_own_file(r, folder, model) or p
         main_here = main_here and qwen4_gguf_have(a, p, files[r][1])
+    ext_trunk = (qwen4_ext_trunk(model) if ext_repo else None)                    # an external repository's own trunk view: named after the repository, never a pinned quant's trunk40 (one folder holds many models)
     mac_gguf = str(backend or "").lower() == "metal"                                # the Metal engine reads the draft layer as mtp-q2_0.gguf beside a runtime folder, not the CUDA-style mtp-rt: qwen4_gguf_metal_mtp
     defer_mtp = mtp_mode != "off" and qwen4_defer_drafter(a, mtp_mode, main_here)
     for r in roles:
@@ -12177,7 +12315,9 @@ def install_qwen4_gguf(a, family, fam, gpu, hip, amd, cuda_tk, port, adopted, *,
     elif mtp_mode != "off" and not defer_mtp and not (rt_home / qwen4_family.GGUF_MTP_RT / "dense.bin").is_file():
         prep_need += (qwen4_fit.GGUF_MTP_FETCH_BYTES + qwen4_fit.GGUF_MTP_BYTES) / 1e9      # the draft layer is built at install: the fetched tensors (temporary) and the runtime
     extra_gb = (qwen4_fit.gguf_quant(model) if not ext_listing else qwen4_fit.gguf_quant(None))["extra_gb"]      # an external repository: the default build's estimate (nothing pins it)
-    if not (prep / qwen4_family.gguf_trunk_view(model)).is_file():
+    if ext_repo:
+        extra_gb = (ext_listing["shard1"][1] + ext_listing["shard2"][1]) / 1e9 + 3.0     # the trunk view is about the download's size; +3 GB the pack and the MTP runtime
+    if not (prep / (ext_trunk or qwen4_family.gguf_trunk_view(model))).is_file():
         prep_need += extra_gb                                        # the trunk view (24.1 GB for UD-Q4_K_XL), the pack and the MTP runtime are written at install
         say(f"  The install also writes about {extra_gb:.0f} GB of prepared files to {prep}" + (" (not in your folder)." if prep != folder else " beside the download."))
     if prep != folder and prep_need:
@@ -12206,6 +12346,7 @@ def install_qwen4_gguf(a, family, fam, gpu, hip, amd, cuda_tk, port, adopted, *,
     step(5, f"downloading {fam['title']} {model}")
     shard1 = qwen4_gguf_fetch(a, "shard1", folder, own, model)
     shard2 = qwen4_gguf_fetch(a, "shard2", folder, own, model)
+    shard3 = [qwen4_gguf_fetch_ext(a, row, folder, own, model) for row in ((ext_listing or {}).get("shard3") or [])]       # an external repository: the extra shards (its own tensors), after the two the install needs
     mmproj = None
     if "mmproj" in roles:
         try:                                                              # always downloaded with the model (owner): the Read pictures box only decides USE
@@ -12224,7 +12365,7 @@ def install_qwen4_gguf(a, family, fam, gpu, hip, amd, cuda_tk, port, adopted, *,
     if prep != folder:
         prep.mkdir(parents=True, exist_ok=True)                  # ONE stable folder per build under Strata's models folder (not a new one per attempt)
         ok(f"prepared files go to {prep} (your folder is not written to)")
-    trunk = qwen4_gguf_prepare(prep, shard1, pack, model)
+    trunk = qwen4_gguf_prepare(prep, shard1, pack, model, trunk_name=ext_trunk, shard2=shard2, shard3=shard3)
     ok(f"model prepared: {trunk}")
     tokdir = pack / "tokenizer"
     if not (tokdir / "vocab.json").is_file():
@@ -12290,6 +12431,7 @@ def install_qwen4_gguf(a, family, fam, gpu, hip, amd, cuda_tk, port, adopted, *,
     if a.browser is not None:
         cfg["open_browser"] = a.browser
     cfg_path = home() / f"strata-{tag.lower()}.json"
+    cfg_path.parent.mkdir(parents=True, exist_ok=True)             # #7012: the install folder may not exist yet (write_run_script creates it too; the config is written first)
     write_setup_config(cfg_path, cfg, adopted if adopted is not None and adopted.name == cfg_path.name else None, explicit_args(a), after_carry=qwen4_off_cleaner(a, loop_on))
     script = write_run_script(tag, cfg_path, port, cfg.get("open_browser") is not False)
     ok(f"start script: {script.name}")
@@ -12625,15 +12767,17 @@ def install_qwen4(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted):
     if rec["build"] not in offered:
         rec = {**rec, "build": qwen4_family.default_build_for(backend)}
     model = a.model
+    ext_model = model                                                     # the --model string as typed (a URL / hf:owner/repo); model is the resolved repository
     external = bool(model and qwen4_family.external_repo(model))        # --model hf:owner/repo (or a Hugging Face page URL): the files come from that repository, not from the pinned table
     if external:
         ext = qwen4_ext_listing(model)
         if not ext:
-            fail(f"{model} holds no Qwen4-35B-A3B GGUF files (or the repository cannot be reached)",
+            fail(f"{qwen4_family.external_repo(model) or model} "
+                 + _EXT_WHY.get("text", "holds no Qwen4-35B-A3B GGUF files (or the repository cannot be reached)"),
                  "check the address, or use one of: " + ", ".join(qwen4_family.ALL_BUILDS))
         ok(f"external repository: {qwen4_family.external_repo(model)}"
            + (f" ({_EXT_CHOICE.get('variant')})" if _EXT_CHOICE.get("variant") else "")
-           + f", {qwen4_gguf_download_gb(build=model):.0f} GB of model files")
+           + f", {qwen4_gguf_download_gb(vision=vision, mtp=mtp_mode != 'off', loop=qwen4_loop_wanted(a, model, backend), build=model):.0f} GB of model files")
         vision = False if "mmproj" not in ext else vision               # the repository holds no picture reader: pictures are off for this model
         model = qwen4_family.external_repo(model)                       # the GGUF path of install_qwen4_gguf runs on it (the same steps 2-7, the files from this repository)
     if model and model not in qwen4_family.ALL_BUILDS and not external:
@@ -12684,7 +12828,7 @@ def install_qwen4(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted):
     folder = qwen4_folder(a)
     own = bool(getattr(a, "gguf_dir", None))
     if qwen4_family.is_gguf_build(model) or external:          # the fourth build: Unsloth's GGUF, prepared at install (its own steps 2-7 below); an external repository takes the same path (the files from it)
-        return install_qwen4_gguf(a, family, fam, gpu, hip, amd, cuda_tk, port, adopted, model=model, ctx=ctx, tag=tag, folder=folder, own=own, backend=backend, vram_gib=vram_gib, ram_gib=ram_gib,
+        return install_qwen4_gguf(a, family, fam, gpu, hip, amd, cuda_tk, port, adopted, model=ext_model, ctx=ctx, tag=tag, folder=folder, own=own, backend=backend, vram_gib=vram_gib, ram_gib=ram_gib,
                                   unified=unified, vision=vision, mtp_mode=mtp_mode, effort=effort, loop_on=loop_on, ple_asked=ple_asked, kv=kv)
     if qwen4_family.uses_metal_converter(model, backend):         # a .strata tier on a Mac: converted at install, runs on `strata` (Q4-METAL's flow: install_qwen4_metal)
         return install_qwen4_metal(a, family, fam, gpu, port, adopted, model=model, ctx=ctx, tag=tag, folder=folder, own=own, vram_gib=vram_gib, ram_gib=ram_gib, unified=unified, mtp_mode=mtp_mode,
@@ -14930,7 +15074,9 @@ def main() -> int:
     fams = menu_families(hip)
     feed_late = [f for f in fams if FAMILIES[f].get("feed")]       # models of the signed feed come last in the list (none: nothing here changes)
     fams = [f for f in fams if f not in feed_late]
-    if a.family:
+    if a.family == qwen4_family.FAMILY and a.model and qwen4_family.external_repo(a.model):
+        family = a.family                             # an external repository was named on the command line (or by an earlier menu): no question to ask
+    elif a.family:
         family = a.family
     else:
         tier = tier_pick(ram, low_ram_vram(gpu))
@@ -14954,10 +15100,24 @@ def main() -> int:
             if not u.get("allowed"):
                 say(f"  -) {u['title']:20s} {u['by']} - {u['reason']}")
         allf = fams + rest
+        url_slot = "url"                              # the external-repository slot: type a Hugging Face page URL (or hf:owner/repo) instead of a number
+        say(f"  -) {cyan}{'Hugging Face URL':20s}{reset} any repository's own Qwen4-35B-A3B GGUF files - answer \"url\" (or type the page URL / hf:owner/repo)")
         if tier_note(ram, low_ram_vram(gpu)) and rec_fam == "swift":
             say("  " + tier_note(ram, low_ram_vram(gpu)))
-        family = allf[int(ask("Which model?", [str(i) for i in range(1, len(allf) + 1)],
-                              str(allf.index(rec_fam) + 1), a.yes)) - 1]
+        answer = ask("Which model?", [*map(str, range(1, len(allf) + 1)), url_slot],
+                     str(allf.index(rec_fam) + 1), a.yes)
+        if answer == "url" or answer.startswith("url:"):
+            a.family = qwen4_family.FAMILY            # main() already does this for a --model URL; the menu's answer needs the same
+            typed = (answer[4:] if answer.startswith("url:") else
+                     (answer if qwen4_family.external_repo(answer) else
+                      input("  Hugging Face page URL (or hf:owner/repo, #variant to pick one): ").strip()))
+            if not typed:
+                say("  no address given: answering with the recommended build instead")
+                return install_qwen4(a, a.family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted)
+            a.model = typed                           # install_qwen4 reads the repository from a.model (qwen4_ext_listing)
+            say("  external repository: the files are downloaded from that repository, not from Strata's pinned table")
+            return install_qwen4(a, a.family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted)
+        family = allf[int(answer) - 1]
     if family in OWN_PATH_FAMILIES:                    # Qwen3.6: its own engine path, its own steps 2-7
         return install_own_path(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted)
     if family in HY4_FAMILIES:                         # Hy4-Flash: its own engine program (strata-hy4), its own files, its own steps 2-7
