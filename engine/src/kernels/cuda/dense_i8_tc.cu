@@ -2403,16 +2403,19 @@ static bool dense_i8_tc_mmvq_wide(int ggml_type, const void* weights, const void
             const int tn = std::min(32, T - t0);
             const Q81Block* xp = xq + (size_t) t0 * nb32;
             float* yp = y + (size_t) t0 * n_out;
-            auto go = [&](auto nt_tag) {
+            // MSVC (CUDA 13.3 host pass) refuses a nested lambda that names the enclosing lambda's constexpr GT
+            // (error C3495, fatal C1907): GT comes in as its own tag instead, the same constant it had.
+            auto go = [&](auto gt_tag, auto nt_tag) {
+                constexpr int GT2 = decltype(gt_tag)::value;
                 constexpr int NT = decltype(nt_tag)::value;
-                if (pf) dense_i8_tc_decode_ksplit_kernel<GT, NT, true><<<grid, 256, 0, s>>>(w, xp, yp, n_in, n_out, tn);
-                else dense_i8_tc_decode_ksplit_kernel<GT, NT><<<grid, 256, 0, s>>>(w, xp, yp, n_in, n_out, tn);
+                if (pf) dense_i8_tc_decode_ksplit_kernel<GT2, NT, true><<<grid, 256, 0, s>>>(w, xp, yp, n_in, n_out, tn);
+                else dense_i8_tc_decode_ksplit_kernel<GT2, NT><<<grid, 256, 0, s>>>(w, xp, yp, n_in, n_out, tn);
             };
             switch ((tn + 7) / 8) {
-                case 1: go(std::integral_constant<int, 1>{}); break;
-                case 2: go(std::integral_constant<int, 2>{}); break;
-                case 3: go(std::integral_constant<int, 3>{}); break;
-                default: go(std::integral_constant<int, 4>{}); break;
+                case 1: go(type_tag, std::integral_constant<int, 1>{}); break;
+                case 2: go(type_tag, std::integral_constant<int, 2>{}); break;
+                case 3: go(type_tag, std::integral_constant<int, 3>{}); break;
+                default: go(type_tag, std::integral_constant<int, 4>{}); break;
             }
         }
     };
