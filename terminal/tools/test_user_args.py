@@ -256,6 +256,10 @@ class Qwen4ExternalRepo(unittest.TestCase):
     """`--model <a Hugging Face page URL>` (or hf:owner/repo) of Qwen4-35B-A3B: the files come from that repository (setup.qwen4_ext_listing -> qwen4_family.external_urls).  No download: the
     repository's file listing is patched, the URLs, the sizes and the choice of the variant are checked."""
 
+    def setUp(self):
+        from test_setup_golden import PROFILES
+        self.ram, self.found = PROFILES["64GB-1x32GB"]
+
     URL = "https://huggingface.co/oracomputing/Qwen4-35B-A3B-Ora-GGUF"
     LISTING = {"_base": "https://huggingface.co/oracomputing/Qwen4-35B-A3B-Ora-GGUF/resolve/main",
                "_variants": ("Qwen4-35B-A3B-Ora-2.6bpw", "Qwen4-35B-A3B-Ora-3.5bpw", "mmproj-Qwen4-35B-A3B-BF16"),
@@ -288,6 +292,22 @@ class Qwen4ExternalRepo(unittest.TestCase):
             setup._EXT_LISTING.clear()
         self.assertEqual(shard1, 11868602656)
         self.assertAlmostEqual(gb, (11868602656 + 11520258240 + 902822144 + 1717000000) / 1e9, places=6)      # + the MTP runtime the install builds (qwen4_fit.GGUF_MTP_BYTES)
+
+    def test_a_url_model_without_a_family_is_taken_as_qwen4(self):
+        # main() routes an --model URL with no --family to the Qwen4 path right after parse_args: without it the
+        # "is --model a size of ..." check below refuses the URL. install_qwen4 then reads the repository itself
+        # (qwen4_ext_listing, patched here) and stops when a question has nobody to answer (EOFError) - the install
+        # went on into its own steps, which is what the routing bought. The signed feed's look-up (github.com) is
+        # not this test's subject and is stubbed away.
+        with mock.patch.object(setup, "qwen4_ext_listing", return_value=dict(self.LISTING)):
+            with mock.patch.object(setup, "engine_step", return_value=(None, Path("."), {"component": "missing"}, {}, None, "none")):
+                with mock.patch.object(setup, "feed_models_setup", return_value=None):
+                    with mock.patch.object(setup, "input", side_effect=EOFError):
+                        code, out, _cfg, _asked = install(self.ram, self.found,
+                                                          ["--model", "hf:oracomputing/Qwen4-35B-A3B-Ora-GGUF"], answers="")
+        self.assertIn("external repository: oracomputing/Qwen4-35B-A3B-Ora-GGUF", out, out)   # install_qwen4 recognised it
+        self.assertNotIn("is a size of", out, out)
+        self.assertIn("input ended", out, out)                                                # it stopped at a question, not at the routing
 
     def test_external_urls_prefers_the_listing_url(self):
         F = setup.qwen4_family

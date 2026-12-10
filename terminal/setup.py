@@ -14503,6 +14503,8 @@ def main() -> int:
                          "sycl = Intel Arc, EXPERIMENTAL: Linux, built from source (docs/INTEL_ARC.md)")
     ap.add_argument("--skip-build", action="store_true", help=argparse.SUPPRESS)
     a = ap.parse_args()
+    if not a.family and qwen4_family.external_repo(a.model):
+        a.family = qwen4_family.FAMILY                 # a Hugging Face page URL (or hf:owner/repo) at --model: install it as Qwen4-35B-A3B (install_qwen4 reads it)
     if a.output == "jsonl":
         jsonl_start()
     move_over_old_layout()                             # a clone's first run after its pull to the 0.2.16 layout (Q7)
