@@ -37,7 +37,15 @@ on the GPU and streams the rest from RAM/SSD. That is the working mode, not an e
 Requirements: Windows 10/11 x64, NVIDIA driver with CUDA 13.3 (RTX 3090), MSVC (Build Tools 2022),
 CMake + Ninja, Python 3.10+ (a `.venv` already exists under `terminal/`).
 
-1. **Build the engine** (once; the binary is `engine/build-q4/strata.exe`):
+1. **Get the engine** (once; the binary is `engine/build-q4/strata.exe`).
+   A prebuilt `strata.exe` for this fork (RTX 3090 / sm_86) is on the
+   [releases page](https://github.com/Yamada-Tech/Strata-SM_86/releases/latest)
+   (`v0.2.28-sm86`, built from commit `926434d63`). Download it into `engine/build-q4/` and
+   skip to step 2. **The exe alone does not start the system** (「このexeだけあっても起動しない」):
+   the engine binary still needs the Python server/CLI in `terminal/` and a model installed in
+   the model folder — step 2 and 3 are the same either way.
+
+   To build it from source instead:
 
    ```bat
    cmake -S engine -B engine/build-q4 -G Ninja -DCMAKE_BUILD_TYPE=Release ^
