@@ -10,6 +10,7 @@ import contextlib
 import io
 import sys
 import unittest
+from unittest import mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -249,6 +250,53 @@ class DisplayCards(unittest.TestCase):
                 self.assertEqual(strata_mcp.nvidia_display_active(), {0: True, 1: False})
             with unittest.mock.patch.object(strata_mcp, "run_quiet", lambda cmd: "0, Enabled, 0\n"):
                 self.assertEqual(strata_mcp.nvidia_display_active(), {0: True})
+
+
+class Qwen4ExternalRepo(unittest.TestCase):
+    """`--model <a Hugging Face page URL>` (or hf:owner/repo) of Qwen4-35B-A3B: the files come from that repository (setup.qwen4_ext_listing -> qwen4_family.external_urls).  No download: the
+    repository's file listing is patched, the URLs, the sizes and the choice of the variant are checked."""
+
+    URL = "https://huggingface.co/oracomputing/Qwen4-35B-A3B-Ora-GGUF"
+    LISTING = {"_base": "https://huggingface.co/oracomputing/Qwen4-35B-A3B-Ora-GGUF/resolve/main",
+               "_variants": ("Qwen4-35B-A3B-Ora-2.6bpw", "Qwen4-35B-A3B-Ora-3.5bpw", "mmproj-Qwen4-35B-A3B-BF16"),
+               "shard1": ("Qwen4-35B-A3B-Ora-2.6bpw-00001-of-00002.gguf", 11868602656, URL + "/resolve/main/Qwen4-35B-A3B-Ora-2.6bpw-00001-of-00002.gguf"),
+               "shard2": ("Qwen4-35B-A3B-Ora-2.6bpw-00002-of-00002.gguf", 11520258240, URL + "/resolve/main/Qwen4-35B-A3B-Ora-2.6bpw-00002-of-00002.gguf"),
+               "mmproj": ("mmproj-Qwen4-35B-A3B-BF16.gguf", 902822144, URL + "/resolve/main/mmproj-Qwen4-35B-A3B-BF16.gguf")}
+
+    def test_a_page_url_is_an_external_repository(self):
+        self.assertEqual(setup.qwen4_family.external_repo(self.URL), "oracomputing/Qwen4-35B-A3B-Ora-GGUF")
+        self.assertEqual(setup.qwen4_family.external_repo("hf:oracomputing/Qwen4-35B-A3B-Ora-GGUF"), "oracomputing/Qwen4-35B-A3B-Ora-GGUF")
+        self.assertEqual(setup.qwen4_family.external_repo("hf:oracomputing/Qwen4-35B-A3B-Ora-GGUF#Qwen4-35B-A3B-Ora-3.5bpw"), "oracomputing/Qwen4-35B-A3B-Ora-GGUF")
+        self.assertEqual(setup.qwen4_family.external_variant("hf:oracomputing/Qwen4-35B-A3B-Ora-GGUF#Qwen4-35B-A3B-Ora-3.5bpw"), "Qwen4-35B-A3B-Ora-3.5bpw")
+        self.assertIsNone(setup.qwen4_family.external_variant("hf:oracomputing/Qwen4-35B-A3B-Ora-GGUF"))
+        self.assertIsNone(setup.qwen4_family.external_repo("UD-Q8_K_XL"))        # a build name is not one
+
+    def test_the_urls_are_the_repositorys_own(self):
+        with mock.patch.object(setup, "qwen4_ext_listing", return_value=dict(self.LISTING)):
+            urls = {r: setup.qwen4_gguf_urls(r, self.URL) for r in ("shard1", "shard2", "mmproj")}
+        self.assertEqual(urls["shard1"], [self.LISTING["shard1"][2]])
+        self.assertEqual(urls["shard2"], [self.LISTING["shard2"][2]])
+        self.assertEqual(urls["mmproj"], [self.LISTING["mmproj"][2]])
+
+    def test_the_sizes_and_the_download_are_the_repositorys_own(self):
+        setup._EXT_LISTING.clear()
+        setup._EXT_LISTING["oracomputing/Qwen4-35B-A3B-Ora-GGUF"] = dict(self.LISTING)
+        try:
+            gb = setup.qwen4_gguf_download_gb(build=self.URL)
+            shard1 = setup.qwen4_gguf_bytes("shard1", self.URL)
+        finally:
+            setup._EXT_LISTING.clear()
+        self.assertEqual(shard1, 11868602656)
+        self.assertAlmostEqual(gb, (11868602656 + 11520258240 + 902822144 + 1717000000) / 1e9, places=6)      # + the MTP runtime the install builds (qwen4_fit.GGUF_MTP_BYTES)
+
+    def test_external_urls_prefers_the_listing_url(self):
+        F = setup.qwen4_family
+        files = F.external_files({r: self.LISTING[r] for r in ("shard1", "shard2", "mmproj")}, self.LISTING["_base"])
+        urls = F.external_urls(files, self.LISTING)
+        self.assertEqual(urls["shard1"], self.LISTING["shard1"][2])
+        # no listing: the resolve folder + the file name (the old shape)
+        urls = F.external_urls({**files, "_base": self.LISTING["_base"]}, None)
+        self.assertEqual(urls["shard1"], self.LISTING["_base"] + "/" + self.LISTING["shard1"][0])
 
 
 if __name__ == "__main__":

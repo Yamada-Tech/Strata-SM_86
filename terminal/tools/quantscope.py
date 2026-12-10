@@ -92,11 +92,19 @@ def list_hub(kind: str, repo: str) -> list[Source]:
     return out
 
 
+#: a Hugging Face repository page URL (https://huggingface.co/<owner>/<repo>[...]) as `hf:<owner>/<repo>`: the page
+#: carries the files, the same listing the `hf:` form reads (HF_ENDPOINT is honoured like everywhere else)
+HF_PAGE = re.compile(r"^https?://(?:www\.)?(?:hf\.co|huggingface\.co)/([^/]+/[^/?#]+)")
+
+
 def resolve(spec: str) -> list[Source]:
     m = re.match(r"^(ms|hf):([^/]+/[^/:]+)$", spec)
     if m:
         return list_hub(m.group(1), m.group(2))
     if spec.startswith(("http://", "https://")):
+        page = HF_PAGE.match(spec)
+        if page:                                              # a repository page, not one file: list it like `hf:owner/repo`
+            return list_hub("hf", page.group(1))
         head = urllib.request.Request(spec, method="HEAD", headers={"User-Agent": "quantscope"})
         with urllib.request.urlopen(head, timeout=60) as r:
             size = int(r.headers.get("Content-Length") or 0)

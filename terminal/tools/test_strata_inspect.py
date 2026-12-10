@@ -9,10 +9,37 @@ import copy
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 import strata_inspect as SI  # noqa: E402
+
+
+class HubUrls(unittest.TestCase):
+    """A Hugging Face repository page URL resolves like `hf:owner/repo` (the page carries the files); a direct file URL still is one file."""
+
+    def test_a_repository_page_url_lists_the_repo(self):
+        import quantscope as qs
+        with mock.patch.object(qs, "list_hub", return_value=[]) as list_hub:
+            self.assertEqual(qs.resolve("https://huggingface.co/oracomputing/Qwen4-35B-A3B-Ora-GGUF"), [])
+            list_hub.assert_called_once_with("hf", "oracomputing/Qwen4-35B-A3B-Ora-GGUF")
+
+    def test_a_page_url_keeps_the_path_and_the_query_out(self):
+        import quantscope as qs
+        with mock.patch.object(qs, "list_hub", return_value=[]) as list_hub:
+            qs.resolve("https://hf.co/rapid-mlx/Adaptive-Looped-Qwen4-35B-A3B/tree/main")
+            list_hub.assert_called_once_with("hf", "rapid-mlx/Adaptive-Looped-Qwen4-35B-A3B")
+
+    def test_a_direct_file_url_stays_a_single_file(self):
+        import quantscope as qs
+        response = mock.MagicMock()
+        response.__enter__.return_value.headers = {"Content-Length": "10"}
+        with mock.patch.object(qs, "list_hub", return_value=[]) as list_hub:
+            with mock.patch.object(qs.urllib.request, "urlopen", return_value=response):
+                out = qs.resolve("https://example.com/models/x-00001-of-00002.gguf")     # any file URL, HF or not
+            self.assertEqual([s.name for s in out], ["x-00001-of-00002.gguf"])
+            list_hub.assert_not_called()
 
 
 class Verdict(unittest.TestCase):

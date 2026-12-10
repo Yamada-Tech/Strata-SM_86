@@ -11681,9 +11681,17 @@ def qwen4_drafter_deferred_line(gb: float) -> None:
 
 
 def qwen4_gguf_bytes(role: str, build: str | None = None) -> int:
-    """The size of one file of a GGUF build (default UD-Q4_K_XL): the pinned size when qwen4_family.gguf_files(build) has one, else the estimate of qwen4_fit (a file with no pin yet)."""
+    """The size of one file of a GGUF build (default UD-Q4_K_XL): the pinned size when qwen4_family.gguf_files(build) has one, else the estimate of qwen4_fit (a file with no pin yet).  An external
+    repository's file: its real size when the listing is already read (qwen4_ext_listing), else the estimate of the default build."""
     if role == "mtp":                                       # the drafter is the runtime built at install (923 MiB), not Unsloth's 1.95 GB sidecar file
         return int(qwen4_fit.GGUF_MTP_BYTES)
+    ext = qwen4_family.external_repo(build)
+    if ext:
+        listing = _EXT_LISTING.get(ext) or {}
+        row = listing.get(role)
+        if row and row[1]:
+            return int(row[1])
+        return {"shard1": qwen4_fit.gguf_trunk_bytes(None), "shard2": qwen4_fit.gguf_ple_bytes(None), "mmproj": qwen4_fit.GGUF_MMPROJ_BYTES, "mtp": qwen4_fit.GGUF_MTP_BYTES}[role]
     pinned = qwen4_family.gguf_files(build)[role][1]
     if pinned:
         return int(pinned)
@@ -11717,7 +11725,12 @@ def qwen4_gguf_advise(vram_gib, ram_gib, *, unified: bool = False, ctx=None, vis
 
 
 def qwen4_gguf_urls(role: str, build: str | None = None) -> list:
-    """Where one file of a GGUF build comes from: a source the person or the feed lists it under (qwen4_family.sources files map), then Unsloth's Hugging Face repo."""
+    """Where one file of a GGUF build comes from: a source the person or the feed lists it under (qwen4_family.sources files map), then Unsloth's Hugging Face repo.  An
+    external repository (`build` = an `hf:owner/repo` or a Hugging Face page URL, qwen4_ext_listing): that repository's own file, nothing else."""
+    if qwen4_family.external_repo(build):
+        listing = qwen4_ext_listing(build) or {}
+        urls = qwen4_family.external_urls({}, listing)
+        return [urls[role]] if role in urls else []
     name = qwen4_family.gguf_files(build)[role][0]
     remote = qwen4_family.gguf_remote(build).get(role, name)
     out: list = []
@@ -11731,7 +11744,77 @@ def qwen4_gguf_urls(role: str, build: str | None = None) -> list:
     return out
 
 
-_SOURCE_PICK: dict = {}                              # this run's Automatic choice for the Qwen4 files: {"choice", "hf", "ms", "why"}
+# ---- external repositories (--model hf:owner/repo or a Hugging Face page URL): the files come from that repository ----
+_EXT_LISTING: dict = {}                             # the resolved listing of this run, by repository: {"owner/repo": {role: (name, size, url), "_base": resolve URL, "_variants": tuple}}
+_EXT_CHOICE: dict = {}                             # the variant asked for this run: {"repo": "owner/repo", "variant": name}
+
+
+def qwen4_ext_listing(model: str | None, variant: str | None = None) -> dict | None:
+    """The model files of an external repository (`--model hf:owner/repo[#<variant>]` or a Hugging Face page URL; qwen4_family.external_repo / external_variant):
+    {"shard1"|"shard2"|"mmproj": (name, size, url), "_base": <resolve/ URL>, "_variants": tuple}.  Read once, with the repository's own variant when the
+    person did not name one (the only variant; several: the first by name order, said, and `#<variant>` names another).  None when the repository holds no
+    GGUF or cannot be reached (the caller fails with one plain sentence)."""
+    repo = qwen4_family.external_repo(model)
+    if not repo:
+        return None
+    variant = variant or qwen4_family.external_variant(model)        # `hf:owner/repo#<variant>`
+    key = repo + "#" + variant if variant else repo
+    if key in _EXT_LISTING:
+        return _EXT_LISTING[key]
+    try:
+        if str(ROOT / "tools") not in sys.path:
+            sys.path.insert(0, str(ROOT / "tools"))
+        import quantscope as qs
+        sources_ = qs.resolve(("hf:" + repo) if repo.startswith(("hf:", "ms:")) else ("hf:" + repo))
+    except Exception:                              # noqa: BLE001 - an unreachable repository is one plain sentence, never a traceback
+        return None
+    gguf: dict = {}                                            # name -> (size, url) of every GGUF of the repository, by variant
+    for s in sources_:
+        if s.name.lower().endswith(".gguf"):
+            gguf.setdefault(qs.variant_of(s.name), {})[s.name] = (s.size, s.url or f"{hf_endpoint()}/{repo}/resolve/main/{s.name}")
+    if not gguf:
+        return None
+    # the shards come as one variant (the repository's own); the picture reader (mmproj-*.gguf) is its own variant, taken whatever variant the shards come from
+    mmproj = {n: v for n, v in gguf.items() if n.lower().startswith("mmproj")}
+    shards = {n: v for n, v in gguf.items() if not n.lower().startswith("mmproj")}
+    if not shards:
+        return None
+    want = (variant or "").strip()
+    if want and want in shards:
+        pass
+    elif len(shards) == 1:
+        want = next(iter(shards))
+    elif want:
+        fail(f"{repo} has no {variant} build", "variants: " + ", ".join(sorted(shards)))
+    else:
+        want = sorted(shards)[0]
+        say(f"  {repo}: using its {want} variant (the first of {', '.join(sorted(shards))}; name another with --model {qwen4_family.external_repo(model)}#<variant>).")
+    _EXT_CHOICE.clear()
+    _EXT_CHOICE.update(repo=repo, variant=want)
+    chosen: dict = {"_base": f"{hf_endpoint()}/{repo}/resolve/main", "_variants": tuple(sorted(gguf))}
+    for name, (size, url) in shards[want].items():             # the repository's own file names and sizes: shard 1 = -00001-of-, shard 2 = -00002-of-
+        low = name.lower()
+        if low.endswith("-00001-of-00002.gguf") or ("-00001-of-" in low and low.endswith(".gguf")):
+            chosen["shard1"] = (name, size, url)
+        elif low.endswith("-00002-of-00002.gguf"):
+            chosen["shard2"] = (name, size, url)
+    for vname, files in sorted(mmproj.items()):                # the first picture reader of the repository (usually one)
+        for name, (size, url) in files.items():
+            if name.lower().endswith(".gguf"):
+                chosen["mmproj"] = (name, size, url)
+                break
+        if "mmproj" in chosen:
+            break
+    if "shard1" not in chosen or "shard2" not in chosen:
+        return None                                              # not a 2-shard GGUF set: not the shape the install path downloads
+    _EXT_LISTING[key] = chosen
+    return chosen
+
+
+def qwen4_ext_base(model: str | None) -> str:
+    """The resolve/ folder of an external repository (`--model hf:owner/repo`), as the download URLs are built."""
+    repo = qwen4_family.external_repo(model)
+    return f"{hf_endpoint()}/{repo}/resolve/main" if repo else ""
 
 
 def qwen4_pick_source(hf_url: str, ms_url_: str, size: int | None) -> dict:
@@ -11785,6 +11868,10 @@ def qwen4_gguf_own_file(role: str, folder: Path, build: str | None = None) -> Pa
     """A file of a GGUF build in the person's own folder under another name than the one Strata downloads (#7881): Unsloth's UD-IQ4_XS folder holds shard 2 as ...-UD-IQ4_XS-00002-of-00002.gguf, the same
     PLE table that Strata keeps under the Q4_K_XL name; the picture reader may be mmproj-F16.gguf or mmproj-F32.gguf.  The build's own name wins, then another quant's.  None when there is none."""
     try:
+        if role == "shard1":
+            found = sorted(p for p in Path(folder).glob("trunk40-*.gguf") if p.is_file())      # a prepared trunk view (strata scan / an earlier install) is the model file, under a name of its own
+            own_first = [p for p in found if p.name == qwen4_family.gguf_trunk_view(build)]
+            return (own_first or found or [None])[0]
         if role == "shard2":
             found = sorted(p for p in Path(folder).glob("Qwen4-35B-A3B-UD-*-00002-of-00002.gguf") if p.is_file())
             own_first = [p for p in found if f"-{build}-" in p.name]
@@ -11820,7 +11907,24 @@ def qwen4_prepared_folder(a, folder: Path, own: bool, data: Path, build: str | N
 
 def qwen4_gguf_fetch(a, role: str, folder: Path, own: bool, build: str | None = None) -> Path:
     """One file of a GGUF build in `folder` (its folder-less name: the MTP file lives under MTP/ in the repo, beside the shards here; shard 2 and the picture reader are the same file for every quant, so a
-    second quant finds them already there).  A pinned size and hash are checked; a file with no pin yet is taken at any size, with one plain notice (nothing is verified by hash)."""
+    second quant finds them already there).  A pinned size and hash are checked; a file with no pin yet is taken at any size, with one plain notice (nothing is verified by hash).  An external
+    repository's file: its own name and real size, checked by size only (nothing pins it)."""
+    if qwen4_family.external_repo(build):
+        listing = qwen4_ext_listing(build) or {}
+        name, size = (listing.get(role) or (None, None))[:2]
+        sha = None
+        if name is None:
+            fail(f"{qwen4_family.external_repo(build)} holds no {role} file", "the repository's own GGUF shards are expected (a 2-shard set)")
+        base = name
+        dst = folder / base
+        if qwen4_gguf_have(a, dst, size):
+            ok(f"{base} already downloaded")
+        else:
+            url = qwen4_gguf_urls(role, build)[0]
+            download(url, dst, base, expect=(size, None) if size else None)
+        if size is not None and dst.stat().st_size != size:
+            fail(f"{base} is {dst.stat().st_size:,} bytes, not the {size:,} the repository lists", "delete it and run this again")
+        return dst
     name, size, sha = qwen4_family.gguf_files(build)[role]
     base = name.rsplit("/", 1)[-1]
     dst = folder / base
@@ -12030,19 +12134,24 @@ def install_qwen4_gguf(a, family, fam, gpu, hip, amd, cuda_tk, port, adopted, *,
     qwen4_gguf_tool(qwen4_family.GGUF_SPLIT_TOOL, "prepares the " + model + " file for the engine", model)       # before anything is downloaded
     if ple_asked:
         warn(f"--ple does not apply to {model}: its second file holds the PLE table")
+    ext_repo = qwen4_family.external_repo(model)
     kv = kv or qwen4_family.kv_default(model)
     kv_wanted = kv
     kv, _stepped = qwen4_fit.kv_step_down(model, ctx, vram_gib if not unified else None, ram_gib, kv=kv, chosen=bool(getattr(a, "kv", None)), unified=unified, mtp=mtp_mode != "off", loop=loop_on, ready=qwen4_family.kv_choices(qwen4_family.GGUF_BUILD, backend))
     if _stepped:
         say("  " + qwen4_fit.kv_step_note(model, kv_wanted, kv, ctx))
-    adv = qwen4_gguf_advise(vram_gib if not unified else None, ram_gib, unified=unified, ctx=ctx, vision=vision, mtp=mtp_mode != "off", loop=loop_on, kv=kv, build=model)
+    adv = qwen4_gguf_advise(vram_gib if not unified else None, ram_gib, unified=unified, ctx=ctx, vision=vision, mtp=mtp_mode != "off", loop=loop_on, kv=kv, build=ext_repo or model)
     say()
-    say(f"  {qwen4_family.gguf_about(model)}.")
+    say("  " + (ext_repo + " (an external repository: the files come from it, not from Strata's pinned table)" if ext_repo else qwen4_family.gguf_about(model)) + ".")
     for w in adv["warnings"]:
         warn(w)
     left = 0.0
     roles = ["shard1", "shard2", "mmproj"]                                        # the drafter is built, not downloaded (qwen4_gguf_mtp_rt); the picture file comes with the model whatever the box says
-    files = qwen4_family.gguf_files(model)
+    ext_listing = qwen4_ext_listing(model) if ext_repo else None                 # an external repository: the files it lists, not the pinned table
+    files = (qwen4_family.external_files({r: ext_listing[r] for r in ("shard1", "shard2", "mmproj") if r in ext_listing}, ext_listing["_base"])
+             if ext_listing else qwen4_family.gguf_files(model))
+    if ext_listing and "mmproj" not in ext_listing:
+        roles = ["shard1", "shard2"]                                              # the repository holds no picture reader: pictures are off for this model
     main_here = True                                                                # the model's own two shards are already on the disk: a Load / Prepare of an existing model, not a fresh download
     for r in ("shard1", "shard2"):
         p = folder / files[r][0].rsplit("/", 1)[-1]
@@ -12067,7 +12176,7 @@ def install_qwen4_gguf(a, family, fam, gpu, hip, amd, cuda_tk, port, adopted, *,
         prep_need += 0.2                                             # the Metal draft layer: the converted GGUF (0.1 GB) and the vocab; MTP.strata (0.38 GB) is fetched with the model files
     elif mtp_mode != "off" and not defer_mtp and not (rt_home / qwen4_family.GGUF_MTP_RT / "dense.bin").is_file():
         prep_need += (qwen4_fit.GGUF_MTP_FETCH_BYTES + qwen4_fit.GGUF_MTP_BYTES) / 1e9      # the draft layer is built at install: the fetched tensors (temporary) and the runtime
-    extra_gb = qwen4_fit.gguf_quant(model)["extra_gb"]
+    extra_gb = (qwen4_fit.gguf_quant(model) if not ext_listing else qwen4_fit.gguf_quant(None))["extra_gb"]      # an external repository: the default build's estimate (nothing pins it)
     if not (prep / qwen4_family.gguf_trunk_view(model)).is_file():
         prep_need += extra_gb                                        # the trunk view (24.1 GB for UD-Q4_K_XL), the pack and the MTP runtime are written at install
         say(f"  The install also writes about {extra_gb:.0f} GB of prepared files to {prep}" + (" (not in your folder)." if prep != folder else " beside the download."))
@@ -12098,10 +12207,13 @@ def install_qwen4_gguf(a, family, fam, gpu, hip, amd, cuda_tk, port, adopted, *,
     shard1 = qwen4_gguf_fetch(a, "shard1", folder, own, model)
     shard2 = qwen4_gguf_fetch(a, "shard2", folder, own, model)
     mmproj = None
-    try:                                                                  # always downloaded with the model (owner): the Read pictures box only decides USE
-        mmproj = qwen4_gguf_fetch(a, "mmproj", folder, own, model)
-    except SystemExit:
-        warn("the picture reader could not be fetched: pictures are off (run this again when it can, or put the file in " + str(folder) + ")")
+    if "mmproj" in roles:
+        try:                                                              # always downloaded with the model (owner): the Read pictures box only decides USE
+            mmproj = qwen4_gguf_fetch(a, "mmproj", folder, own, model)
+        except SystemExit:
+            warn("the picture reader could not be fetched: pictures are off (run this again when it can, or put the file in " + str(folder) + ")")
+    elif ext_listing:
+        warn(f"{ext_repo} holds no picture reader: pictures are off for this model")
     if not vision:
         mmproj = None                                                     # fetched for later; not used while the person has pictures off
     ok(f"model files: {shard1.name}, {shard2.name}")
@@ -12492,7 +12604,7 @@ def install_qwen4_metal(a, family, fam, gpu, port, adopted, *, model, ctx, tag, 
     return start(cfg_path, port)
 
 
-def install_qwen4(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted):
+def install_qwen4(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted):   # noqa: C901 - the owner's steps 2-7, kept in one function on purpose
     """Steps 2-7 for Qwen Qwen4-35B-A3B (QWEN4_FAMILIES): the build (recommended by strata_control/qwen4_fit.py for this PC's video memory and RAM, any build can be chosen), the PLE table
     (Q4, or Q8_0 when the RAM allows; --ple), the context, the engine of the shape q4_lite (component strata-q4-lite, fetched through the signed feed like a model shape's), the files
     (pinned sizes and SHA-256, from the configured sources or already in the folder), the tokenizer, the config and the start script."""
@@ -12513,7 +12625,18 @@ def install_qwen4(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted):
     if rec["build"] not in offered:
         rec = {**rec, "build": qwen4_family.default_build_for(backend)}
     model = a.model
-    if model and model not in qwen4_family.ALL_BUILDS:
+    external = bool(model and qwen4_family.external_repo(model))        # --model hf:owner/repo (or a Hugging Face page URL): the files come from that repository, not from the pinned table
+    if external:
+        ext = qwen4_ext_listing(model)
+        if not ext:
+            fail(f"{model} holds no Qwen4-35B-A3B GGUF files (or the repository cannot be reached)",
+                 "check the address, or use one of: " + ", ".join(qwen4_family.ALL_BUILDS))
+        ok(f"external repository: {qwen4_family.external_repo(model)}"
+           + (f" ({_EXT_CHOICE.get('variant')})" if _EXT_CHOICE.get("variant") else "")
+           + f", {qwen4_gguf_download_gb(build=model):.0f} GB of model files")
+        vision = False if "mmproj" not in ext else vision               # the repository holds no picture reader: pictures are off for this model
+        model = qwen4_family.external_repo(model)                       # the GGUF path of install_qwen4_gguf runs on it (the same steps 2-7, the files from this repository)
+    if model and model not in qwen4_family.ALL_BUILDS and not external:
         fail(f"{fam['title']} has no {a.model} model file", "choose: " + ", ".join(qwen4_family.ALL_BUILDS))
     if not model:                                      # the build: asked (the recommended one is the default), or the recommended one with --yes
         if a.yes or getattr(a, "gguf_dir", None):
@@ -12527,7 +12650,9 @@ def install_qwen4(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted):
                 say(f"  {i}) {r['build']:9s} {qwen4_family.BUILD_ABOUT[r['build']]}; download {r['download_gb']:.0f} GB   <- {qwen4_fit.MODE_WORDS[r['mode']]}"
                     + ("   (recommended)" if r["recommended"] else ""))
             for i, g in enumerate(qwen4_family.GGUF_BUILDS, len(menu) + 1):          # Unsloth's quants are offered, never recommended
-                say(f"  {i}) {g:9s} {qwen4_family.BUILD_ABOUT[g]}; download about {qwen4_gguf_download_gb(build=g):.0f} GB")
+                _plan = qwen4_fit.gguf_plan(vram_gib, ram_gib, unified=unified, ctx=None, mtp=True, loop=False,
+                                            kv=qwen4_family.kv_default(g), build=g)   # the same rule as the install's warnings (qwen4_gguf_advise): where this build would live
+                say(f"  {i}) {g:9s} {qwen4_family.BUILD_ABOUT[g]}; download about {qwen4_gguf_download_gb(build=g):.0f} GB   <- {_plan[2]} ({_plan[0]:.0f} GiB of video memory, {_plan[1]:.0f} GiB of RAM in all)")
             menu = menu + list(qwen4_family.GGUF_BUILDS)
             model = menu[int(ask("Which build?", [str(i) for i in range(1, len(menu) + 1)], str(menu.index(rec["build"]) + 1), a.yes)) - 1]
     ok(f"size: {model}")
@@ -12558,7 +12683,7 @@ def install_qwen4(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted):
     tag = run_tag(a, family, fam, model)
     folder = qwen4_folder(a)
     own = bool(getattr(a, "gguf_dir", None))
-    if qwen4_family.is_gguf_build(model):              # the fourth build: Unsloth's GGUF, prepared at install (its own steps 2-7 below)
+    if qwen4_family.is_gguf_build(model) or external:          # the fourth build: Unsloth's GGUF, prepared at install (its own steps 2-7 below); an external repository takes the same path (the files from it)
         return install_qwen4_gguf(a, family, fam, gpu, hip, amd, cuda_tk, port, adopted, model=model, ctx=ctx, tag=tag, folder=folder, own=own, backend=backend, vram_gib=vram_gib, ram_gib=ram_gib,
                                   unified=unified, vision=vision, mtp_mode=mtp_mode, effort=effort, loop_on=loop_on, ple_asked=ple_asked, kv=kv)
     if qwen4_family.uses_metal_converter(model, backend):         # a .strata tier on a Mac: converted at install, runs on `strata` (Q4-METAL's flow: install_qwen4_metal)
@@ -14182,12 +14307,17 @@ def main() -> int:
                          "several requests at once with --parallel; docs/QWEN36.md), ornith = Ornith-1.5-35B-A3B (the same engine path; Q4_K_M / Q5_K_M / Q6_K / Q8_0), hy4-flash = Tencent Hy4-Flash (SQ-64 / SQ-96 / SQ-128), "
                          "inkling-2-mini = Thinking Machines Inkling-2-Mini (SQ-20 / SQ-15 / SQ-10 / GSQ-RCO-IQ3_S / UD-Q4_K_XL), "
                          "ling-3.2-air = inclusionAI Ling-3.2-Air (SQ-96; --tier, --thinking), "
-                         "qwen4-35b-a3b = Qwen Qwen4-35B-A3B (Compact / Balanced / Ultra; --ple, --thinking)")
-    ap.add_argument("--model", type=model_alias, choices=list(dict.fromkeys([*MODELS, *(m for f in PREVIEW_FAMILIES.values()
-                                                                       for m in f["models"]), *(m for f in HY4_FAMILIES.values() for m in f["models"]),
-                                                                       *(m for f in INKLING_FAMILIES.values() for m in sizes_of_family(f)),
-                                                                       *(m for f in LING32_FAMILIES.values() for m in f["models"]),
-                                                                       *(m for f in QWEN4_FAMILIES.values() for m in f["models"])])))
+                         "qwen4-35b-a3b = Qwen Qwen4-35B-A3B (Compact / Balanced / Ultra, and the Unsloth GGUF quants UD-Q4_K_XL / UD-IQ4_XS / UD-IQ3_XXS / UD-Q5_K_XL / UD-Q6_K_XL / UD-Q8_K_XL; --ple, --thinking; every build can be chosen)")
+    _model_peek = model_alias(_peek("--model")) if _peek("--model") else None
+    ap.add_argument("--model", type=model_alias,
+                    choices=(None if (_model_peek and qwen4_family.external_repo(_model_peek)) else       # an external repository (a URL or hf:owner/repo): any name, checked in install_qwen4
+                             list(dict.fromkeys([*MODELS, *(m for f in PREVIEW_FAMILIES.values()
+                                                             for m in f["models"]), *(m for f in HY4_FAMILIES.values() for m in f["models"]),
+                                                             *(m for f in INKLING_FAMILIES.values() for m in sizes_of_family(f)),
+                                                             *(m for f in LING32_FAMILIES.values() for m in f["models"]),
+                                                             *(m for f in QWEN4_FAMILIES.values() for m in f["models"])]))))
+    if _model_peek and qwen4_family.external_repo(_model_peek):
+        say(f"  --model {_model_peek}: an external Qwen4-35B-A3B repository (the files are downloaded from it, not from Strata's pinned table)")
     ap.add_argument("--context", type=int)
     ap.add_argument("--rope-scaling", choices=["none", "linear", "yarn"],
                     help="the RoPE extension for a context past the model's trained 262144: linear (position "
@@ -14401,9 +14531,10 @@ def main() -> int:
     if getattr(a, "dsv41_package", None):              # DeepSeek's engine package: no longer offered (strata_control/retired.py)
         say("  " + retired.NOT_OFFERED)
         return 2
-    if a.model and a.model not in MODELS and a.family not in PREVIEW_FAMILIES and a.family not in HY4_FAMILIES and a.family not in INKLING_FAMILIES and a.family not in LING32_FAMILIES and a.family not in QWEN4_FAMILIES:
+    if a.model and a.model not in MODELS and a.family not in PREVIEW_FAMILIES and a.family not in HY4_FAMILIES and a.family not in INKLING_FAMILIES and a.family not in LING32_FAMILIES and a.family not in QWEN4_FAMILIES \
+            and not qwen4_family.external_repo(a.model):                    # --model hf:owner/repo (or a Hugging Face page URL): an external repository, checked in install_qwen4
         ap.error(f"--model {a.model} is a size of " + ", ".join(f"--family {f}" for f, d in {**PREVIEW_FAMILIES, **HY4_FAMILIES, **INKLING_FAMILIES, **LING32_FAMILIES, **QWEN4_FAMILIES}.items()
-                                                              if a.model in sizes_of_family(d)))
+                                                             if a.model in sizes_of_family(d)))
     if a.set_source:                                   # the Download source setting: kept beside settings.json (source_home(), tools/download_source.py); nothing is downloaded
         path = download_source.save(source_home(), a.set_source)
         say(f"Download source saved: {a.set_source} ({path})")
@@ -14421,7 +14552,7 @@ def main() -> int:
             return mac_inkling_setup(a)
         if a.family in LING32_FAMILIES or (not a.family and a.model in sizes_of_family(LING32_FAMILIES[ling32_family.FAMILY])):
             return mac_ling32_setup(a)
-        if a.family in QWEN4_FAMILIES or (not a.family and a.model in qwen4_family.BUILDS):
+        if a.family in QWEN4_FAMILIES or (not a.family and a.model in qwen4_family.ALL_BUILDS):
             return mac_qwen4_setup(a)
         if CONTROL:           # the app on a Mac: model files only; the Metal engine is a component
             return mac_control_setup(a)

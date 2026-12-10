@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 
 from strata_control import qwen4_fit
@@ -845,6 +846,59 @@ def gguf_files(build=None) -> dict:
     return out
 
 
+# ---- external GGUF repositories (--model hf:owner/repo or a Hugging Face page URL): the files come from the repo, not from Strata's pinned table ----
+#: a Hugging Face repository page URL as `hf:<owner>/<repo>`: the same reading tools/quantscope.py applies
+HF_PAGE = re.compile(r"^(?:https?://)?(?:www\.)?(?:hf\.co|huggingface\.co)/([^/]+/[^/?#]+)")
+
+
+def external_repo(model: str | None) -> str | None:
+    """"hf:owner/repo" (optionally "#<variant>") or a https://(hf.co|huggingface.co)/owner/repo page URL -> "owner/repo"; None for anything else (a build name, a .strata file, ...)."""
+    s = str(model or "").strip()
+    if s.startswith(("hf:", "ms:")):
+        m = re.match(r"^(hf|ms):([^/#]+/[^/#:]+)(?:#.*)?$", s)
+        return m.group(2) if m else None
+    m = HF_PAGE.match(s)
+    return m.group(1) if m else None
+
+
+def external_variant(model: str | None) -> str | None:
+    """The variant a `#<variant>` suffix names: `hf:owner/repo#Qwen4-35B-A3B-Ora-3.5bpw` -> "Qwen4-35B-A3B-Ora-3.5bpw"; None when the model carries no suffix."""
+    s = str(model or "").strip()
+    if s.startswith(("hf:", "ms:")) and "#" in s:
+        return s.split("#", 1)[1].strip() or None
+    return None
+
+
+def external_key(model: str | None) -> str:
+    """The config's model_name of an external repository: the owner and repository lower-cased and separated by "-" (a file, a folder and a start of it all carry the same name)."""
+    repo = external_repo(model) or str(model or "")
+    return (TAG + repo.replace(":", "-").replace("/", "-").replace("?", "").lower()).strip("-")
+
+
+def external_files(files: dict, base: str) -> dict:
+    """role -> (name, size, sha256) of an external repository's own files, as the shape gguf_files() returns: the repository's real sizes, no hash (nothing pins them), and the repository's
+    picture reader (mmproj-*.gguf) when the repo has one.  `files` is the repository's role listing (setup's qwen4_ext_listing: role -> (name, size, url))."""
+    out = dict(GGUF_FILES)
+    for r in ("shard1", "shard2", "mmproj"):
+        if r in files:
+            name, size = files[r][0], files[r][1]
+            out[r] = (name, size, None)
+    return out
+
+
+def external_urls(files: dict, listing: dict | None = None) -> dict:
+    """role -> the download URL of one file of an external repository, for setup's qwen4_gguf_urls to return.  The listing's own URL when it carries one (qwen4_ext_listing keeps it), else
+    the repository's resolve/ folder + the file name.  `files` is the external_files() output (no URL of its own); `listing` is the raw role listing."""
+    out = {}
+    for r in ("shard1", "shard2", "mmproj"):
+        row = (listing or {}).get(r)
+        if row and len(row) > 2 and row[2]:
+            out[r] = row[2]
+        elif r in files and files[r][0]:
+            out[r] = f"{str(files.get('_base') or '').rstrip('/')}/{files[r][0]}"
+    return out
+
+
 def gguf_remote(build=None) -> dict:
     """role -> the path of the file in the repo, for one quant (shard 2 is the same bytes in every folder of the same PLE type: one fetch)."""
     q = _quant(build)
@@ -978,7 +1032,10 @@ def total_bytes(names) -> int:
 
 
 def model_key(build: str = DEFAULT_BUILD) -> str:
-    """"Compact" -> the lower-case model id in a config's model_name: qwen4-35b-a3b-compact."""
+    """"Compact" -> the lower-case model id in a config's model_name: qwen4-35b-a3b-compact.  An external
+    repository (external_repo): its own key, qwen4-35b-a3b-<owner>-<repo>."""
+    if external_repo(build):
+        return external_key(build)
     if build not in ALL_BUILDS:
         raise KeyError(build)
     return TAG + build.lower()

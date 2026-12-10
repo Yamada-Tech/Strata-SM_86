@@ -61,6 +61,19 @@ class OwnFolderShardNames(unittest.TestCase):
                 with self.assertRaises(SystemExit):
                     setup.qwen4_gguf_fetch(a, "shard2", folder, True, "UD-IQ4_XS")
 
+    def test_a_folder_with_only_the_prepared_trunk_view_is_taken_for_shard1(self):
+        # a Q8-style folder (strata scan prepared the model view): the raw shard 1 is not there, the trunk view is the model file
+        with tempfile.TemporaryDirectory() as d:
+            folder = Path(d)
+            trunk = folder / qwen4_family.gguf_trunk_view("UD-Q8_K_XL")
+            trunk.write_bytes(BLOB)
+            a = ns(gguf_dir=str(folder))
+            with mock.patch.multiple(setup, **QUIET):
+                self.assertEqual(setup.qwen4_gguf_own_file("shard1", folder, "UD-Q8_K_XL"), trunk)
+                self.assertEqual(setup.qwen4_gguf_fetch(a, "shard1", folder, True, "UD-Q8_K_XL"), trunk)
+            # another quant's trunk view is a fallback (any prepared view is a model file), not refused
+            self.assertEqual(setup.qwen4_gguf_own_file("shard1", folder, "UD-IQ4_XS"), trunk)
+
 
 if __name__ == "__main__":
     unittest.main()
