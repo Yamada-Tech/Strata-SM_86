@@ -94,6 +94,36 @@ into shard 1 / shard 2 / picture-reader roles, the smallest non-mmproj variant i
 announced; `#<variant>` names another), and a repository without Qwen4-35B-A3B GGUF files is refused
 with one sentence. `--inspect <page URL> [variant]` reads the same listing without installing.
 
+### Swap the model after the first install
+
+You do not have to start over. A model swap is: **install the new quant (it lands in the same folder),
+point a run config at it, restart the server.**
+
+1. **Install the new quant** — the same command as the first install; existing files are kept:
+
+   ```bat
+   cd terminal
+   .venv\Scripts\python.exe setup.py --family qwen4-35b-a3b --model UD-Q4_K_XL --yes --no-tui
+   ```
+
+   Any other `--model` value works here too: another pinned quant, or a Hugging Face repository
+   (previous section). The files go to the model folder (on this PC `D:\AI\Strata\Models`).
+
+2. **Copy a run config** and edit only the model lines. Base it on `strata-q4-local.json`; change the
+   `--native` / `--native-dense-gguf` / `--ple-gguf` paths to the new build's files, and keep
+   `model_name` a **known build id** (see the run-config notice in Notices). Nothing else needs to
+   change — `--expert-cache auto` re-sizes itself to the free VRAM at start.
+
+3. **Stop the old server, start the new one**:
+
+   ```bat
+   run-q8.bat stop
+   .venv\Scripts\python.exe strata.py serve --config <new-config>.json
+   ```
+
+   (Or double-click the new desktop batch. One server at a time on a 24 GB card — the port and the
+   weights collide otherwise.)
+
 ### Linux (source checkout)
 
 Same layout, POSIX tools:
