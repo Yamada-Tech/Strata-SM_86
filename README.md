@@ -43,23 +43,27 @@ Requirements: Windows 10/11 x64, NVIDIA driver with CUDA 13.3 (RTX 3090), MSVC (
 CMake + Ninja, Python 3.10+ (a `.venv` already exists under `terminal/`).
 
 1. **Get the engine** — the built binary is **`terminal/strata.exe`**, which ships in this repository
-   (the GitHub release was removed; `engine/build-q4/strata.exe` is gone). **The exe alone does not start
-   the system** (「このexeだけあっても起動しない」): the engine binary still needs the Python server/CLI in
+   (the GitHub release was removed). **The exe alone does not start the system**
+   (「このexeだけあっても起動しない」): the engine binary still needs the Python server/CLI in
    `terminal/` and a model installed in the model folder — step 2 and 3 are the same either way.
 
-   To build it from source anyway:
+   To build it from source (CUDA 13.3 + the system MSVC, `q4_lite` geometry, sm_86):
 
    ```bat
    cmake -S engine -B engine/build-q4 -G Ninja -DCMAKE_BUILD_TYPE=Release ^
      -DSTRATA_ENABLE_CUDA=ON -DSTRATA_GEOMETRY=q4_lite ^
      -DCMAKE_CUDA_ARCHITECTURES=86 ^
-     -DCMAKE_CUDA_COMPILER=.../CUDA/v13.3/bin/nvcc.exe -DCMAKE_CUDA_HOST_COMPILER=cl.exe ^
-     -DSTRATA_ENABLE_VISION=OFF -DSTRATA_ENABLE_CPU_VISION=OFF
+     -DCMAKE_CUDA_COMPILER="C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v13.3\bin\nvcc.exe" ^
+     -DCMAKE_CUDA_HOST_COMPILER=cl.exe ^
+     -DSTRATA_BUILD_HY4_FLASH=OFF
    cmake --build engine/build-q4 --target strata -j
    ```
 
    Use **CUDA 13.3 + the system MSVC** (not the bundled `msvc2022/cuda` toolchain): CUDA 13.3's MSVC is
-   19.44/19.5x and matches the system headers; the bundled 19.3x-era `nvcc` rejects them.
+   19.44/19.5x and matches the system headers; the bundled 19.3x-era `nvcc` rejects them. The configure
+   line names `strata` (the GGUF engine, the one `terminal/strata.exe` is); `STRATA_WITH_LOOP` is on by
+   default for the `q4_lite` geometry, so the Loop path (`--loop on`, `STRATA_LOOP_PREFILL_SINGLE`) is in
+   the binary.
 
 2. **Install / serve a model** — either interactively:
 
@@ -127,14 +131,17 @@ them and asks which one (`install another model` reopens setup). The full option
 | `--calibrate` | Tune the engine's settings for this PC (~15–30 min). |
 | `--family <name>` | Which model family: `qwen4-35b-a3b`, `qwen`, `swift`, `coder`, `unsloth`, `gyro`, `nvfp4`, `qwen36`, `ornith`, `hy4-flash`, `inkling-2-mini`, `ling-3.2-air`. |
 | `--model <name>` | Which size, or an external repository: `UD-Q8_K_XL`, `Compact`/`Balanced`/`Ultra`, `UD-Q4_K_XL`, …, or `hf:<owner>/<repo>[#variant]` / a Hugging Face page URL. |
-| `--context 8192` | Context length: `8192`, `32768`, `65536`, `262144`, `524288`, `1048576`. |
+| `--context CONTEXT` | Context length: `8192`, `32768`, `65536`, `262144`, `524288`, `1048576` (the trained `262144` and below; past it the setup adds a yarn factor, at least 1). |
 | `--kv <type>` | KV-cache type: `int8`, `q4_0`, `k8v4`, `fp16`, `fp8`, `k8v8`. |
-| `--rope-scaling` | `none`, `linear`, `yarn` (+ `--rope-scale F`). |
-| `--vision <mode>` | Picture reading: `yes`, `no`, `gpu`, `cpu` (`--vision-tokens N` caps the image tokens). |
+| `--rope-scaling <mode>` | `none`, `linear`, `yarn` (+ `--rope-scale F`; past the trained `262144` the factor is the final context over `262144`, at least 1 — an explicit `none` is refused for such a context). |
+| `--vision <mode>` | Picture reading: `yes`, `no`, `none`, `gpu`, `cpu` (`--vision-tokens N` caps the image tokens, default 1024). |
+| `--experimental-speed-projection on\|off\|GGUF` | The engine's experimental speed projection (off by default). |
 | `--port <n>` | The server's port (default: the one the install was made with). |
-| `--host <addr>` / `--api-key <key>` | Listen beyond this PC (`--host 0.0.0.0`, or `--host ::` for IPv6); clients must send the key. |
+| `--host <addr>` / `--api-key <key>` | Listen beyond this PC (`--host 0.0.0.0`, or `--host ::` for IPv6); clients must send the key (several keys, comma-separated). |
 | `--browser` / `--no-browser` | Open (or never open) the chat page when the model is ready. |
-| `--gpu <n>` / `--gpus <list>` | Which GPU(s) to use, numbered as `nvidia-smi` numbers them. |
+| `--gpu <n>` / `--gpus <list>` | Which GPU(s) to use, numbered as `nvidia-smi` numbers them (AMD: as `rocm-smi` numbers them). |
+| `--gpu-roles <list>` | A role for each GPU: `main`, `helper` or `off` (e.g. `main,helper`). |
+| `--layer-split <cut>` | With `--gpus`: where each later GPU's layers start. |
 | `--data-dir <dir>` / `--move-data` | Where the model files go (~70–120 GB); `--move-data` moves what is already there. |
 | `--models-dir <dir>` | Where an installed model's files live. |
 | `--gguf-dir <dir>` | Use GGUF files you already have (with `--gguf-file ROLE=PATH` for a file of yours). |
@@ -142,13 +149,28 @@ them and asks which one (`install another model` reopens setup). The full option
 | `--source` / `--set-source` | Download source: `auto`, `huggingface`, `modelscope`. |
 | `--inspect <source> [variant]` | Read a repository's listing without installing anything. |
 | `--prebuilt <url-or-dir>` | Where the ready-made engine is, if the download should not be used. |
+| `--cuda <version>` | NVIDIA: the CUDA toolkit of this model's engine: `12`, `13`, `auto` (default). |
 | `--output jsonl` | Machine-readable setup output (use with `--yes --no-start`). |
-| `--thinking on/off` | Qwen4-35B-A3B: think before answering (`on` = `--effort high`). |
-| `--loop on/off` | Qwen4-35B-A3B: Loop (2 steps) — slower, higher quality with less thinking. |
-| `--effort <level>` | Qwen4-35B-A3B: how much it thinks (`off`, `low`, `high`, `xhigh`). |
-| `--ple q4/q8` | Qwen4-35B-A3B: the PLE table to download and use. |
-| `--mtp on/off/auto` | The draft layer (MTP): `off` frees ~1 GB of VRAM for the expert cache. |
-| `--parallel <n>` | Up to n requests decode together (batch slots). |
+| `--draft-vocab <lang>` | The drafter's vocabulary language: `cjk`, `en`, `cyrillic`, `fr`, `latin`, `arabic`. |
+| `--low-ram <mode>` | `auto`, `on`, `off`, `resident`, `mmap` (UD-Q4_K_XL / UD-IQ4_XS experts in RAM). |
+| `--resident-budget-gib N` | UD-Q4_K_XL's or UD-IQ4_XS's experts held in RAM. |
+| `--tier <auto\|A\|B\|C>` | Ling-3.2-Air only: where its experts go. |
+| `--vram-budget-gib N` / `--ram-budget-gib N` | Ling-3.2-Air only: cap the card / RAM the engine holds. |
+| `--expert-skip <off\|medium>` | Ling-3.2-Air only: `medium` = faster, slightly less exact. |
+| `--turbo-ssd` | Ling-3.2-Air only: faster, may change answers. |
+| `--cpu-coexec N` | Ling-3.2-Air only: N CPU threads work on experts not on the card. |
+| `--thinking on\|off` | Qwen4-35B-A3B / Ling-3.2-Air: think before answering (`on` = `--effort high`). |
+| `--loop on\|off` | Qwen4-35B-A3B: Loop (2 steps) — slower, higher quality with less thinking. |
+| `--effort <level>` | Qwen4-35B-A3B: how much it thinks (`off`, `low`, `high`, `xhigh`; default `high`). |
+| `--ple q4\|q8` | Qwen4-35B-A3B: the PLE table to download and use (default `q4`, or `q8` = Q8_0, 21.8 GB, when the RAM holds it). |
+| `--vram-reserve-mib N` | VRAM in MiB the engine leaves free for other programs (default 700). |
+| `--peer-reserve-mib N` | Qwen3.6-35B-A3B on two GPUs: VRAM the second-card expert tier leaves free there (default 600). |
+| `--mtp <on\|off\|auto>` | The draft layer (MTP): `off` frees ~1 GB of VRAM for the expert cache. |
+| `--drafter <name>` | Which drafter: `mtp` (default), `dflash2`, `dfly2`, `dspark`, `off`. |
+| `--parallel N` | Up to n requests decode together (batch slots, opt-in). |
+| `--replicas N` | Several GPUs: run n independent engines, each on its own equal group of the chosen cards. |
+| `--replica-profile` | Two or more GPUs, Qwen3.8 IQ3_S/IQ3_XXS/Q2_0: one engine per card behind the server, experts shared in RAM, batch switches on (~1.8x throughput at 8–16 requests on 4 Radeon AI PRO R9700). |
+| `--kv-streaming <auto\|on\|off>` | From a 64K context: keep the KV cache in RAM and only the attention window in VRAM. |
 | `--backend <name>` | `cuda` (NVIDIA), `hip` (AMD), `sycl` (Intel Arc, experimental). |
 
 ### Swap the model after the first install
@@ -226,8 +248,11 @@ See `docs/MAC.md`.
   `netsh advfirewall firewall add rule name="Strata 11072" dir=in action=allow protocol=TCP localport=11072`
   (admin).
 - **`nvidia-smi` per-process memory is `[N/A]`** on this driver: only totals are usable.
-- **Engine MSVC fix**: `engine/src/kernels/cuda/dense_i8_tc.cu` carries an uncommitted MSVC C3495 fix
-  (`cub::NullType{}` passed explicitly). It has not been run through `python tools/check` on this PC.
+- **Engine build**: `engine/build-q4/strata.exe` (the `q4_lite` / sm_86 build, `STRATA_WITH_LOOP` on) is
+  copied to `terminal/strata.exe`. The engine is rebuilt after the upstream loop cherry-picks
+  (value-head order, `STRATA_LOOP_PREFILL_SINGLE`); the build needs `STRATA_BUILD_HY4_FLASH=OFF` on this
+  PC (the HY4-Flash GGUF CUDA engine's CCCL headers fail MSVC's traditional preprocessor). It has not been
+  run through `python tools/check` on this PC.
 - **Models are installed outside git** at `D:\AI\Strata\Models` (`trunk40-*.gguf`, packs, PLE shards,
   expert profile, vision mmproj, Loop adapter, control vector) and referenced by absolute paths in the
   run config. Do not re-quantise or re-split them.

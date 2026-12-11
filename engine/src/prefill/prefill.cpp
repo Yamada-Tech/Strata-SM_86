@@ -4888,7 +4888,6 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
             return false;
         }
 
-#ifdef STRATA_WITH_LOOP
         const bool chunk_think_before = chunk_think_state;
         if (next_ != nullptr && cyc_vis_ == nullptr && loop_on && eff_cd_thinking) {
             chunk_think_state = strata::kernels::loop_think_state_after(
@@ -4902,6 +4901,9 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                 return false;
             }
         }
+        // The loop visit plan: the layer-split's visit plan when set, else the geometry's schedule (loop_bypass_ keeps
+        // the full-layer count of the non-loop path).  Outside the #ifdef so the single-pass block below and the
+        // streaming / loop_mat code that follows compile in every build.
         std::vector<strata::kernels::LoopStep> loop_plan =
             cyc_vis_ != nullptr ? cyc_vis_->steps
                                 : strata::kernels::build_loop_schedule(g.n_layers, g.qsa_interval, LB, LE, loop_bypass_);
