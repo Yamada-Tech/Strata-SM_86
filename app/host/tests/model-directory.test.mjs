@@ -21,8 +21,13 @@ test('existing flat and Strata-layout weights are found; partial, wrong-header a
  assert.equal(locateModelFile(folder,model),flat);
  writeFileSync(flat,bytes.subarray(0,5)); assert.equal(locateModelFile(folder,model),null);
  writeFileSync(flat,Buffer.from('bad!small-known-fixture')); assert.equal(locateModelFile(folder,model),null);
- rmSync(flat); const outside=join(home,'external.gguf');writeFileSync(outside,bytes);symlinkSync(outside,flat);
- assert.equal(locateModelFile(folder,model),null);rmSync(flat);
+ rmSync(flat);
+ // Windows: a plain account has neither the symlink privilege nor Developer Mode - symlinkSync fails with EPERM.
+ const outside=join(home,'external.gguf');writeFileSync(outside,bytes);
+ let symlinkWorks=true;
+ try {symlinkSync(outside,flat);} catch {symlinkWorks=false;}
+ if(symlinkWorks){assert.equal(locateModelFile(folder,model),null);rmSync(flat);}
+ else {rmSync(flat,{force:true});t.skip('no symlink privilege on this Windows account (EPERM)');}
  mkdirSync(join(folder,model.id));const nested=join(folder,model.id,model.source.file);writeFileSync(nested,bytes);
  assert.equal(locateModelFile(folder,model),nested);
 });
