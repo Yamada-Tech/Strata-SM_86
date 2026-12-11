@@ -8,6 +8,12 @@ import { createRequire } from 'node:module';
 import { build } from 'esbuild';
 
 const root = resolve(import.meta.dirname, '..');
+// Node 24 defines navigator.language from the machine ('ja-JP' here); the bundle's store reads it at import and translates the interface copy, so pin it to English before the import
+globalThis.navigator ??= { language: 'en', languages: ['en'] };
+try { Object.defineProperty(globalThis.navigator, 'language', { value: 'en', configurable: true }); } catch { /* keep as is */ }
+try { Object.defineProperty(globalThis.navigator, 'languages', { value: ['en'], configurable: true }); } catch { /* keep as is */ }
+globalThis.window ??= globalThis;
+globalThis.localStorage ??= { getItem: () => null, setItem: () => {} };
 const bundle = await build({
   stdin: { contents: `import React from 'react'; import { renderToStaticMarkup } from 'react-dom/server'; import { Markdown, continuesParagraph, failedCall } from './src/components/Markdown.tsx'; export { continuesParagraph, failedCall }; export const html = text => renderToStaticMarkup(React.createElement(Markdown, { text }));`, resolveDir: root, loader: 'ts' },
   bundle: true, write: false, platform: 'node', format: 'cjs', jsx: 'automatic', external: ['katex', 'katex/dist/katex.min.css'],

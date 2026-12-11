@@ -736,8 +736,10 @@ class NoPeerAccess(unittest.TestCase):
         self.assertEqual(bad, [], "CUDA peer access in the split engine:\n" + "\n".join(bad))
 
     def test_hip_peer_calls_only_in_the_one_probed_file(self):
-        bad = [f"{p.relative_to(ROOT.parent / "engine").as_posix()}:{n}: {line.strip()[:100]}" for p, n, line, code in self._code_lines()
-               if self.FORBIDDEN_HIP.search(code) and p.relative_to(ROOT.parent / "engine").as_posix() != self.HIP_PEER_FILE]
+        def rel(p):   # a nested-quote f-string would need Python >= 3.12; this machine runs 3.10
+            return p.relative_to(ROOT.parent / "engine").as_posix()
+        bad = [f"{rel(p)}:{n}: {line.strip()[:100]}" for p, n, line, code in self._code_lines()
+               if self.FORBIDDEN_HIP.search(code) and rel(p) != self.HIP_PEER_FILE]
         self.assertEqual(bad, [], "HIP peer access outside " + self.HIP_PEER_FILE + ":\n" + "\n".join(bad))
 
     def test_the_hip_peer_file_enables_access_but_never_uses_the_copy_engine(self):

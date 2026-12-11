@@ -20,7 +20,10 @@ async function loadTs(relPath) {
 
 globalThis.window ??= globalThis;
 globalThis.localStorage ??= { getItem: () => null, setItem: () => {} };
-globalThis.navigator ??= { language: 'en' };
+// Node 24 defines navigator.language from the machine ('ja-JP' here): pin it to English before the store module reads it, or the interface copy comes back translated
+globalThis.navigator ??= { language: 'en', languages: ['en'] };
+try { Object.defineProperty(globalThis.navigator, 'language', { value: 'en', configurable: true }); } catch { /* older Node: plain object, already 'en' */ }
+try { Object.defineProperty(globalThis.navigator, 'languages', { value: ['en'], configurable: true }); } catch { /* keep as is */ }
 
 test('AGENT_PROMPT discourages single-tool filler narration and promotes todo_write stages within length cap', () => {
   assert.ok(AGENT_PROMPT.length < 1600, `AGENT_PROMPT must stay <1600 chars, got ${AGENT_PROMPT.length}`);

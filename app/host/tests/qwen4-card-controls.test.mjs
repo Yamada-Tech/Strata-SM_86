@@ -12,8 +12,10 @@ const card = readFileSync(join(root, 'src/components/NativeModels.tsx'), 'utf8')
 function functionSource(name) {
   const start = card.indexOf(`function ${name}(`);
   assert.ok(start >= 0, `${name} is in NativeModels.tsx`);
-  const end = card.indexOf('\n}\n', start);
-  return card.slice(start, end + 3);
+  // Qwen4Plan is written as one long single line: `function Qwen4Plan(...): {...} { return ...; }`.
+  // A `\n}\n` anchor would run past the function; take the text up to the next top-level `function ` declaration instead.
+  const end = card.indexOf('\nfunction ', start + 1);
+  return card.slice(start, end === -1 ? card.length : end);
 }
 
 test('Qwen4Plan renders the Loop select with its info popover and nothing else', () => {
