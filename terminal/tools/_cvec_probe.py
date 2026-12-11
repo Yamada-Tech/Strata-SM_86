@@ -15,7 +15,8 @@ PROMPTS = [
     ("japanese-code", "Python で、辞書のキー値ごとに値を合計する関数を書いて。コードのみ返答し、説明は不要。"),
 ]
 
-URL = "http://127.0.0.1:11072/v1/chat/completions"
+import os
+URL = os.environ.get("STRATA_URL", "http://127.0.0.1:11072") + "/v1/chat/completions"
 
 import os
 OUT = open(os.environ.get("TMP", r"C:\Windows\Temp") + r"\cvec_probe_out.txt", "w", encoding="utf-8")
