@@ -99,6 +99,20 @@ The install's run config, log and start script are named by the repository's fil
 (`qwen4_family.external_key`), never by the `owner/repo` string — a `/` in a file name is a folder, and
 the model would be invisible to its own start.
 
+Known repositories in this shape (any Qwen4-35B-A3B GGUF repository works the same way):
+
+| Repository | `--model` | What it is |
+| --- | --- | --- |
+| `TheBi11iona1re/Qwen4-35B-A3B-OBLITERATED-Looped-Q4_K_M-GGUF` | `https://huggingface.co/TheBi11iona1re/Qwen4-35B-A3B-OBLITERATED-Looped-Q4_K_M-GGUF` | OBLITERATED (refusal-ablated), looped, Q4_K_M: 3 shards, ~36 GB. The one this checkout is installed from. |
+| `MouseWurX/Qwen4-35B-A3B-Uncensored-GGUF` | `hf:MouseWurX/Qwen4-35B-A3B-Uncensored-GGUF` | refusal-ablated, plain (not looped); `#<variant>` picks Q3_K_M .. BF16 (Q4_K_M recommended, 36 GB). Same geometry as this system: 40 trunk layers + one MTP block, 2048 hidden, 256 experts / 8 active (measured from the Q3_K_M header at commit `2adc2540c2be23aa2180bfea407ff71f4e19e829`, 2026-12-04). |
+| `oracomputing/Qwen4-35B-A3B-Ora-GGUF` | `https://huggingface.co/oracomputing/Qwen4-35B-A3B-Ora-GGUF` | the upstream fork's own example repository. |
+
+Two notes for an external install. First, the `qwen4exp_q4_lite` shape of the upstream fork (its
+`--family qwen4exp_q4_lite`, a separate engine component) is a different engine build than this system's
+`qwen4-35b-a3b`; the files above install on the family this checkout runs. Second, the control vector
+question (`--uncensored`, the setup asks it unless the repository already publishes an ablated model) works
+for every external Qwen4-35B-A3B install, not only the pinned ones.
+
 ### `START-HERE.bat` arguments
 
 `START-HERE.bat` (and `setup.sh` on Linux) is a thin wrapper: it installs Python for your user account if

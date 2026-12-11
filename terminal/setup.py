@@ -14926,7 +14926,12 @@ def main() -> int:
     if a.prepare_pack:                               # an Intel Arc card: the model's pack, nothing else (no engine, no download of the model)
         return prepare_pack_only(a)
     if a.inspect:                                      # headers only: nothing is installed
-        sys.exit(subprocess.run([sys.executable, str(ROOT / "tools" / "strata_inspect.py"), *a.inspect[:2]]).returncode)
+        # strata_inspect.py lives in terminal/tools/ (the 0.2.16 layout move); the top-level tools/ is the repository's
+        # own checks and packaging.  Both folders exist, and the wrong one fails with a bare "can't find the file".
+        inspect_py = ROOT / "tools" / "strata_inspect.py"
+        if not inspect_py.is_file():
+            inspect_py = ROOT.parent / "tools" / "strata_inspect.py"
+        sys.exit(subprocess.run([sys.executable, str(inspect_py), *a.inspect[:2]]).returncode)
     if sys.platform == "darwin":
         if a.family in HY4_FAMILIES or (not a.family and a.model in HY4_FAMILIES["hy4-flash"]["models"]):
             return mac_hy4_setup(a)
