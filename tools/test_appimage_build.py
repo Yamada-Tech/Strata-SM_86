@@ -34,6 +34,11 @@ class Kit(unittest.TestCase):
     def test_shell_syntax(self):
         if not BASH:
             self.skipTest("no bash")
+        # A Windows bash (Git/WSL) runs the script's own shebang and translates its POSIX paths (`/c/...`), so the
+        # syntax check of the Linux chain scripts only holds on POSIX; on Windows the other tests in this file
+        # (Python parse, LF-only, pins, stages) are the coverage.
+        if os.name == "nt":
+            self.skipTest("bash on Windows is Git/WSL: the Linux chain scripts are checked on Linux/macOS")
         for f in KIT.glob("*.sh"):
             r = subprocess.run([BASH, "-n", str(f)], capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, "%s: %s" % (f.name, r.stderr))

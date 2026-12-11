@@ -92,8 +92,14 @@ class Wiring(unittest.TestCase):
         i = text.index("named = gguf_dir_choices(Path(a.gguf_dir), a.family, a.model)")
         self.assertIn("if a.gguf_dir and not (a.family and a.model):", text[i - 200:i])
         self.assertIn("if len(named) == 1:", text[i:i + 120])
-        self.assertLess(i, text.index('family = allf[int(ask("Which model?"'))
-        self.assertLess(i, text.index('model = a.model or names[int(ask("Which size?", [str(i) for i in range(1, len(names) + 1)], rec, a.yes)) - 1]'))
+        # the family menu (Step 2): the first ask("Which model?" ...) in setup.py is the family menu's
+        self.assertLess(i, text.index('ask("Which model?"'))
+        # the size menu of the generic path (Step 2, after the family dispatch).  setup.py carries one more
+        # `Which size?` line earlier - an own-path family's (Qwen4's) install - and it sits before Step 2's
+        # generic code, so a plain text.index would compare against the wrong line (the failure of 2026-12-11).
+        # The order this test guards is: the folder's answer is read before any of the menus ask.
+        size_at = text.index('model = a.model or names[int(ask("Which size?"', i)
+        self.assertLess(i, size_at)
 
     def test_the_answer_is_said_in_one_line(self):
         text = (ROOT / "setup.py").read_text(encoding="utf-8")

@@ -109,6 +109,11 @@ class CMakeOption(unittest.TestCase):
 
 class SyclVersion(unittest.TestCase):
     def setUp(self):
+        # the `sycl` package is engine/sycl (no __init__.py: a namespace package).  In the 0.2.16 layout move it
+        # sits next to terminal/, not at the checkout root, so `import sycl` needs engine/ on sys.path - the old
+        # import only resolved when the tests ran from a cwd that happened to reach it.  `setup_intel` itself is
+        # loaded the same way the other tests in this file load it (by file, from engine/sycl/).
+        sys.path.insert(0, str(ROOT.parent / "engine"))
         from sycl import setup_intel
         self.mod = setup_intel
 

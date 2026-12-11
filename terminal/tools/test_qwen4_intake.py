@@ -606,12 +606,18 @@ def _func(text: str, head: str) -> str:
 
 
 def _define(text: str, name: str) -> set[int]:
-    """The first (STRATA_Q6K_EXPERTS=ON) definition of a STRATA_*_FMTS list."""
+    """The STRATA_Q6K_EXPERTS=ON branch of a STRATA_*_FMTS list.
+
+    The source carries two definitions (`#ifdef STRATA_Q6K_EXPERTS` then `#else`) in a fixed order: the ON branch is
+    first, so the first match after the name is that branch.  `test_cuda_and_hip_lists` compares against
+    BACKEND_LISTS["cuda"], which documents the ON (default) branch.
+    """
     m = re.search(r"#define %s\(X\)([^\n]*)" % name, text)
     return _ints(m.group(1), r"X\((\d+)\)")
 
 
 def _is_iq_ints(text: str) -> set[int]:
+    """The is_iq() types, first branch: the `#ifdef STRATA_Q6K_EXPERTS` one, the same branch the FMTS lists document."""
     body = _func(text, "bool is_iq(int t)")
     return _ints(body.split("#else")[0], r"t == (\d+)")
 
@@ -666,6 +672,8 @@ class TablesMatchTheSources(unittest.TestCase):
         L = Q.BACKEND_LISTS["cuda"]
         self.assertEqual(_define(iq, "STRATA_GU_FMTS"), L["gu"])
         self.assertEqual(_define(iq, "STRATA_D_FMTS"), L["down"])
+        # is_iq() has its own #ifdef branches and is not the same set as the FMTS lists (it adds 14, 146 in the
+        # Q6K_EXPERTS branch); BACKEND_LISTS carries the Q6K_EXPERTS-ON branch, which is what this checks
         self.assertEqual(_is_iq_ints(iq), L["is_iq"])
         self.assertEqual(_ints(_func(iq, "bool embed_type_supported"), r"t == (\d+)"), L["embed_extra"])
         self.assertIs(Q.BACKEND_LISTS["hip"], L)
