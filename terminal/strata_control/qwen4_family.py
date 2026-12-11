@@ -163,6 +163,92 @@ PLE_FILES = {"Q4": "Qwen4-35B-A3B-PLE-Q4.gguf", "Q8": "Qwen4-35B-A3B-PLE-Q8_0.gg
 MTP_FILE = "Qwen4-35B-A3B-MTP.strata"
 VISION_FILE = "Qwen4-35B-A3B-Vision.strata"
 LOOP_FILE = "Qwen4-35B-A3B-Loop.safetensors"
+CVEC_FILE = "qwen4-35b-a3b-cvec-nht.gguf"
+CVEC_DIR = "control"                                       # the data folder's small folder for control vectors (setup downloads the file there)
+#: the uncensored control vector (0.2.29, the owner): the fork's own vector, published on Hugging Face and downloaded at
+#: setup when asked (never shipped in the repository).  `--control-vector-scaled FILE:1.0 --cvec-mode project
+#: --control-vector-layer-range 1 39`: it removes the refusal direction from the residual stream (the published
+#: measurements are in README_org.md: harmful-train 62/64 -> 0/64, JailbreakBench 67/82 -> 1/82, zero speed loss, on
+#: GSQ-RCO-IQ3_XXS).  It is the engine's own option, so nothing is edited in the model's weights.  OFF unless asked.
+#: The size and SHA-256 were read from the repository on 2026-12-11 (the same file the fork's own run config names).
+CVEC_REPO = "alesha-pro/Qwen4-35B-A3B-Uncensored-GGUF"
+CVEC_PATH = CVEC_FILE                                     # the file's path inside the repository
+CVEC_SIZE = 321_376
+CVEC_SHA256 = "71a74c303acf736f3b8c04938e124d55dc50465afdefa0a04d90c9c752121c55"
+CVEC_SCALE = "1.0"                                         # the scale the fork's own config uses
+CVEC_LAYERS = (1, 39)                                      # --control-vector-layer-range: the model has 40 layers, layer 0 has no direction
+#: The choice lives in the run config's OWN arguments (the flags below), not in a key of its own: every start - serve,
+#: the app, run-<model>.bat - passes "args", so nothing new has to read it (a key of its own would be an unknown
+#: setting for the app's run-config check).
+#: THE table: does the ENGINE PROGRAM of a build take the control vector's flags?  Read from the engine's own option
+#: parsing (unconfirmed static analysis, 2026-12-11): `strata` (the qwen4exp engine) parses --control-vector-scaled
+#: (engine/src/program/generate.cpp) and compiles its CUDA/HIP kernel (src/kernels/cuda/cvec.cu) and its SYCL port
+#: (sycl/src/kernels/cuda/cvec.dp.cpp); Metal has no port at all (engine/metal/src/engine/missing.cpp: "no control
+#: vector on Metal") and the standalone host `strata-q4-lite` refuses an option it does not know, so its flags are NOT
+#: passed there.  One table, every use reads it (cvec_ready): setup, the run config, the start.
+CVEC_READY = {GGUF_PROGRAM + "/cuda": True, GGUF_PROGRAM + "/hip": True, GGUF_PROGRAM + "/sycl": True,
+              GGUF_PROGRAM + "/metal": False,
+              STRATA_PROGRAM + "/cuda": False, STRATA_PROGRAM + "/hip": False, STRATA_PROGRAM + "/sycl": False}
+ENGINE_CVEC_FILE_FLAG = "--control-vector-scaled"
+ENGINE_CVEC_MODE_FLAG = "--cvec-mode"
+ENGINE_CVEC_RANGE_FLAG = "--control-vector-layer-range"
+ENGINE_CVEC_DIR_FLAG = "--cvec-dir"                        # the engine's default (per-layer) is what we want: written never, stripped when off
+ALL_CVEC_FLAGS = (ENGINE_CVEC_FILE_FLAG, ENGINE_CVEC_MODE_FLAG, ENGINE_CVEC_RANGE_FLAG, ENGINE_CVEC_DIR_FLAG,
+                  "--control-vector")                      # every control-vector flag: stripped together when it is off
+UNCENSORED_WORDS = "Uncensored: a control vector removes the refusal direction while the model runs; nothing is changed in the model's weights."
+UNCENSORED_ASK = "Uncensored? It removes the refusals of the model while it runs (a control vector of 0.3 MB; nothing is edited in the model's files)"
+UNCENSORED_ALREADY = "This model is published without its refusals already ({}), so the uncensored control vector is not needed."
+UNCENSORED_OFF_NOTE = "Uncensored is off: the model keeps its refusals (--uncensored on turns it on)"
+UNCENSORED_MISSING_NOTE = "the uncensored control vector ({file}) is missing, so the model starts with its refusals; run setup again with --uncensored on, or put the file in {folder}"
+UNCENSORED_COMING_NOTE = "The control vector is not in the engine for this build, so it stays off."
+#: a model whose files carry no refusal to remove (the repository's own name says so): the setup says it instead of asking
+UNCENSORED_NAME_WORDS = ("uncensored", "abliterated", "obliterated")
+
+
+def cvec_ready(build, backend=None) -> bool:
+    """Does the engine program this build runs on take the control vector's flags (CVEC_READY)?  An unknown build or
+    backend is False; no backend means "cuda"."""
+    return bool(CVEC_READY.get(f"{program_for(build, backend)}/{str(backend or 'cuda').lower()}", False))
+
+
+def cvec_coming_note(build=None, backend=None) -> str:
+    """The line for `--uncensored on` that does not count yet: UNCENSORED_COMING_NOTE, naming the build and the card."""
+    if build in ALL_BUILDS and str(backend or "").lower() in _BACKEND_WORDS:
+        return f"The control vector is not in the engine for {build} on {_BACKEND_WORDS[str(backend).lower()]}, so the uncensored choice stays off."
+    return UNCENSORED_COMING_NOTE
+
+
+def cvec_url(base: str = "") -> str:
+    """The address of the control vector: the repository that publishes it (CVEC_REPO) at its current revision.  `base`
+    is the Hugging Face host setup uses (HF_ENDPOINT as huggingface_hub reads it, a mirror), huggingface.co when empty."""
+    host = (base or "https://huggingface.co").rstrip("/")
+    return f"{host}/{CVEC_REPO}/resolve/main/{CVEC_PATH}"
+
+
+def cvec_engine_args(path, scale: str = CVEC_SCALE) -> list[str]:
+    """The engine's arguments with the control vector ON (llama.cpp's flags, the ones the fork's own run config writes):
+    `--control-vector-scaled FILE:1.0 --cvec-mode project --control-vector-layer-range 1 39`.  OFF passes nothing."""
+    if not path:
+        return []
+    lo, hi = CVEC_LAYERS
+    return [ENGINE_CVEC_FILE_FLAG, f"{path}:{scale}", ENGINE_CVEC_MODE_FLAG, "project",
+            ENGINE_CVEC_RANGE_FLAG, str(lo), str(hi)]
+
+
+def cvec_of_args(args) -> str | None:
+    """The vector's file an engine argument list names (`--control-vector-scaled FILE:scale` / `--control-vector FILE`), or None."""
+    a = [str(x) for x in (args or [])]
+    for i, x in enumerate(a):
+        if x in (ENGINE_CVEC_FILE_FLAG, "--control-vector") and i + 1 < len(a):
+            return str(a[i + 1]).rsplit(":", 1)[0] if x == ENGINE_CVEC_FILE_FLAG else str(a[i + 1])
+    return None
+
+
+def looks_uncensored(name) -> bool:
+    """Is this model's own name one that was already made without refusals (an uncensored / abliterated build)?
+    setup says so instead of asking whether to add the vector."""
+    low = str(name or "").lower()
+    return any(w in low for w in UNCENSORED_NAME_WORDS)
 #: Loop (2 steps): the model's recurrent-depth adapter (147 MB).  When it is on, the engine runs a 2-step recurrent-depth pass (thinks each word twice: slower, a little closer to the original model).  OFF by
 #: default; optional and small: the file is fetched and handed to the engine ONLY when Loop is on.  Shown only for Qwen4 with Strata's own quant.  CLI: `--loop on|off`, run config key `qwen4_loop`.
 DEFAULT_LOOP = False
@@ -974,9 +1060,10 @@ def kv_resident_args(vram_gb, ram_gb, ctx, *, unified: bool = False, kv: str = "
     return ["--kv-resident", str(int(n))] if n else []
 
 
-def gguf_engine_args(trunk, ple_shard, *, pack=None, profile=None, mtp_rt=None, vision=None, loop=None, ctx=None, kv=None, spec_k=None, vram_gb=None, ram_gb=None, unified: bool = False, backend=None) -> list[str]:
+def gguf_engine_args(trunk, ple_shard, *, pack=None, profile=None, mtp_rt=None, vision=None, loop=None, ctx=None, kv=None, spec_k=None, vram_gb=None, ram_gb=None, unified: bool = False, backend=None, cvec=None) -> list[str]:
     """The engine's arguments of the GGUF build: --native trunk40.gguf --native-dense-gguf trunk40.gguf --ple-gguf <shard 2>, plus --mtp <rt> --spec 4 when the sidecar is on,
-    and --kv-resident N (the elastic KV) when the card and the RAM are given and the context is 64K or more (kv_resident_args).  `--kv` is left out on a Mac (`backend` "metal": the Metal engine stores int8 only and ignores the flag)."""
+    and --kv-resident N (the elastic KV) when the card and the RAM are given and the context is 64K or more (kv_resident_args).  `--kv` is left out on a Mac (`backend` "metal": the Metal engine stores int8 only and ignores the flag).
+    `cvec` (the path of a control vector, 0.2.29) adds the uncensored choice: the engine's own `--control-vector-scaled FILE:1.0 --cvec-mode project --control-vector-layer-range 1 39`."""
     out = (["--pack", str(pack)] if pack else []) + ["--native", str(trunk), "--native-dense-gguf", str(trunk), "--ple-gguf", str(ple_shard)]
     if profile:
         out += ["--expert-profile", str(profile)]
@@ -990,6 +1077,7 @@ def gguf_engine_args(trunk, ple_shard, *, pack=None, profile=None, mtp_rt=None, 
     if ctx:
         out += ["--max-context", str(int(ctx))]
         out += kv_resident_args(vram_gb, ram_gb, ctx, unified=unified, kv=kv if kv in KV_CHOICES["gguf"] else KV_DEFAULT["gguf"])
+    out += cvec_engine_args(cvec)                          # uncensored: nothing when off (the flags of one choice, kept together)
     return out
 
 #: every file the family knows (any build, the PLE tables, the sidecar, the Vision shard, the Loop file)

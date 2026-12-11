@@ -74,7 +74,7 @@ class Table(unittest.TestCase):
     def test_the_cli_takes_the_family_and_the_flags(self):
         r = subprocess.run([sys.executable, str(HERE.parent / "setup.py"), "--family", "qwen4-35b-a3b", "--help"], capture_output=True, text=True, timeout=120)
         self.assertEqual(r.returncode, 0)
-        for flag in ("qwen4-35b-a3b", "--ple", "--effort", "--loop", "--thinking", "Compact"):
+        for flag in ("qwen4-35b-a3b", "--ple", "--effort", "--loop", "--thinking", "--uncensored", "Compact"):
             self.assertIn(flag, r.stdout)
         self.assertIn("off|low|high|xhigh", r.stdout)
         bad = subprocess.run([sys.executable, str(HERE.parent / "setup.py"), "--family", "qwen4-35b-a3b", "--effort", "medium", "--yes", "--no-start"], capture_output=True, text=True, timeout=120)

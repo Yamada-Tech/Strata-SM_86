@@ -36,6 +36,9 @@ td.log
 /models/
 /terminal/packs/
 /packs/
+# the default data folder of a source checkout (terminal/setup.py, 0.2.29): 70-120 GB of model files
+/Strata-data/
+/terminal/Strata-data/
 /terminal/mtp/
 /mtp/
 /terminal/run-*.bat

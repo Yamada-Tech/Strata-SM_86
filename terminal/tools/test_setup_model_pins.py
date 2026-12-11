@@ -254,6 +254,12 @@ class InstalledModelsNeedNoNetwork(unittest.TestCase):
                     'return f"https://huggingface.co/{repo}/resolve/{revision}"',   # inkling_family.hf_base (0.2.23): the pinned-commit addresses of the Inkling downloads, only setup.py opens them (behind acquisition.require)
                     'DFLASH2_URL = f"https://huggingface.co/incoai/Inkling-2-Mini-DFlash2/resolve/{DFLASH2_COMMIT}/model.safetensors"',   # inkling_family.py: the pinned DFlash 2 file, only setup.py opens it (behind acquisition.require)
                     'MTP_BASE = f"https://huggingface.co/thinkingmachines/Inkling-2-Mini/resolve/{MTP_COMMIT}"',   # inkling_family.py: the pinned drafter source, only setup.py opens it (behind acquisition.require)  # inkling_family.py comment (nothing opens it)
+                    # qwen4_family (0.2.29): the HF page forms `--model` takes (external_repo's docstring) and the address of the uncensored control vector
+                    # (cvec_url, the repository that publishes it). Both are only read by the install (setup.py's qwen4_ext_listing / qwen4_cvec_fetch);
+                    # serve reads the files the install left and never downloads, so a start reaches no host.
+                    '""""hf:owner/repo" (optionally "#<variant>") or a https://(hf.co|huggingface.co)/owner/repo page URL -> "owner/repo"; None for anything else (a build name, a .strata file, ...)."""',
+                    'host = (base or "https://huggingface.co").rstrip("/")',
+                    'is the Hugging Face host setup uses (HF_ENDPOINT as huggingface_hub reads it, a mirror), huggingface.co when empty."""',  # cvec_url's own docstring: the same address, nothing opens it here
                     '"""True when `hostname` is Hugging Face (huggingface.co / hf.co) or the configured HF_ENDPOINT host."""',  # transfer.py _hf_host() host check for HF_TOKEN scoping (opens nothing)
                     'if h == "huggingface.co" or h.endswith(".huggingface.co") or h == "hf.co" or h.endswith(".hf.co"):',
                     'ep = (env.get("HF_ENDPOINT") or "").strip()',

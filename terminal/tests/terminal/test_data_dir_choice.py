@@ -149,6 +149,91 @@ class DataFolderChoice(unittest.TestCase):
         self.assertLibraryUntouched()
 
 
+class FirstSetupAsksForTheFolder(unittest.TestCase):
+    """0.2.29 (the owner): a fresh setup chooses its data folder and the default is INSIDE the folder START-HERE.bat
+    runs in. An older Strata kept `Strata-data` beside it; those model files are still found and gathered."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name)
+        self.root = self.base / "Strata"                     # the checkout START-HERE.bat runs in
+        self.root.mkdir()
+        env = mock.patch.dict(os.environ, {"APPDATA": str(self.base / "appdata"), "XDG_CONFIG_HOME": str(self.base / "appdata")})
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop("STRATA_SETTINGS_FILE", None)
+        for patcher in (mock.patch.object(setup, "ROOT", self.root), mock.patch.object(setup, "_CONTROL_HOME", None)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        setup.settings_path().parent.mkdir(parents=True, exist_ok=True)
+        self.write_settings({})                              # nothing remembered: the first setup on this PC
+
+    def write_settings(self, data: dict) -> None:
+        setup.settings_path().write_text(json.dumps(data), encoding="utf-8")
+
+    def saved(self) -> dict:
+        return json.loads(setup.settings_path().read_text(encoding="utf-8"))
+
+    def call(self, *args, **kw):
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            res = setup.data_folder(*args, **kw)
+        return res, out.getvalue()
+
+    def test_the_default_folder_is_inside_the_strata_folder(self):
+        self.assertEqual(setup.default_data_folder(), self.root / "Strata-data")
+        self.assertEqual(setup.data_folder_in_place(), (self.root / "Strata-data", []))
+
+    def test_a_first_setup_with_yes_takes_the_default_without_asking(self):
+        with mock.patch("builtins.input", side_effect=AssertionError("must not ask")):
+            (dest, elsewhere), _ = self.call(None, yes=True)
+        self.assertEqual(dest, self.root / "Strata-data")
+        self.assertTrue(dest.is_dir())
+        self.assertEqual(self.saved()["data_dir"], str(self.root / "Strata-data"))
+
+    def test_a_first_setup_asks_and_a_whole_path_is_taken(self):
+        chosen = self.base / "big-drive" / "Strata-models"
+        with mock.patch("builtins.input", return_value=str(chosen)):
+            (dest, _), said = self.call(None, yes=False)
+        self.assertIn("Where should the model files go?", said)
+        self.assertEqual(dest, chosen.resolve())
+        self.assertEqual(self.saved()["data_dir"], str(chosen.resolve()))
+
+    def test_the_answer_enter_takes_the_default(self):
+        with mock.patch("builtins.input", return_value=""):
+            (dest, _), said = self.call(None, yes=False)
+        self.assertEqual(dest, self.root / "Strata-data")
+        self.assertIn(str(self.root / "Strata-data"), said)
+
+    def test_a_relative_answer_is_asked_again(self):
+        with mock.patch("builtins.input", side_effect=["models-here", str(self.base / "Strata-models")]):
+            (dest, _), said = self.call(None, yes=False)
+        self.assertIn("give a whole folder path", said)
+        self.assertEqual(dest, (self.base / "Strata-models").resolve())
+
+    def test_a_relative_data_dir_stops_without_changing_anything(self):
+        with contextlib.redirect_stdout(io.StringIO()) as out, self.assertRaises(SystemExit):
+            setup.data_folder("Strata-data")
+        self.assertIn("not a whole folder path", out.getvalue())
+        self.assertNotIn("data_dir", self.saved())
+
+    def test_a_remembered_folder_is_not_asked_again(self):
+        mine = self.base / "mine"
+        self.write_settings({"data_dir": str(mine)})
+        with mock.patch("builtins.input", side_effect=AssertionError("must not ask")):
+            (dest, _), _ = self.call(None, yes=False)
+        self.assertEqual(dest.resolve(), mine.resolve())
+
+    def test_the_models_of_the_old_default_beside_the_folder_are_gathered(self):
+        # an install made by an earlier Strata: the data folder was BESIDE the checkout
+        mine = put(self.base / "Strata-data" / "models" / "Q2_0" / "w-00001-of-00001.gguf", 200)
+        (dest, elsewhere), _ = self.call(None, yes=True)
+        self.assertEqual(dest, self.root / "Strata-data")
+        self.assertFalse(mine.exists(), "moved into the new default")
+        self.assertTrue((dest / "models" / "Q2_0" / "w-00001-of-00001.gguf").is_file())
+        self.assertEqual(elsewhere, [])
+
+
 class TerminalQuestion(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

@@ -74930,6 +74930,30 @@
    }
   },
   {
+   "name": "--uncensored on|off (setup)",
+   "kind": "setup-flag",
+   "family": "qwen4-35b-a3b",
+   "status": "opt-in",
+   "default": "off (a setup that asks questions asks for it; a run that asks nobody keeps the earlier answer)",
+   "note": "setup's uncensored choice for Qwen4-35B-A3B: on takes the fork's control vector (qwen4-35b-a3b-cvec-nht.gguf, 0.3 MB, from the repository qwen4_family.CVEC_REPO) into the data folder's control/ folder and writes the engine's control-vector flags into the run config's own arguments; a model published without refusals already is not asked. Counts where qwen4_family.CVEC_READY says so (the standalone strata-q4-lite and a Mac take no vector: one warning, off)",
+   "where": {
+    "terminal/setup.py": "ap.add_argument(\"--uncensored\"",
+    "terminal/strata_control/qwen4_family.py": "CVEC_READY"
+   }
+  },
+  {
+   "name": "--control-vector-scaled FILE:1.0 --cvec-mode project --control-vector-layer-range 1 39 (engine)",
+   "kind": "engine-flag",
+   "family": "qwen4-35b-a3b",
+   "status": "opt-in",
+   "default": "off",
+   "note": "the uncensored choice at the start: the flags live in the run config's OWN arguments (no key of its own), so every start - serve, the app, run-<model>.bat - carries them without a new consumer. serve leaves them out, with one line, when the engine program takes none (qwen4_family.CVEC_READY) or the file is gone: the model runs with its refusals, never a failed start",
+   "where": {
+    "terminal/strata_control/qwen4_family.py": "ENGINE_CVEC_FILE_FLAG",
+    "terminal/serve/qwen4_kind.py": "ALL_CVEC_FLAGS"
+   }
+  },
+  {
    "name": "--ple q4|q8 (setup)",
    "kind": "setup-flag",
    "family": "qwen4-35b-a3b",

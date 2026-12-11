@@ -151,7 +151,8 @@ them and asks which one (`install another model` reopens setup). The full option
 | `--turbo-ssd` | Ling-3.2-Air only: faster, may change answers. |
 | `--cpu-coexec N` | Ling-3.2-Air only: N CPU threads work on experts not on the card. |
 | `--thinking on\|off` | Qwen4-35B-A3B / Ling-3.2-Air: think before answering (`on` = `--effort high`). |
-| `--loop on\|off` | Qwen4-35B-A3B: Loop (2 steps) — slower, higher quality with less thinking. |
+| `--loop on\|off` | Qwen4-35B-A3B: Loop (2 steps) — slower, higher quality with less thinking. An interactive setup asks for it. |
+| `--uncensored on\|off` | Qwen4-35B-A3B: remove the model's refusals while it runs — a 0.3 MB control vector the engine reads, nothing is edited in the model. Off by default; an interactive setup asks, `--yes` keeps an earlier answer. |
 | `--effort <level>` | Qwen4-35B-A3B: how much it thinks (`off`, `low`, `high`, `xhigh`; default `high`). |
 | `--ple q4\|q8` | Qwen4-35B-A3B: the PLE table to download and use (default `q4`, or `q8` = Q8_0, 21.8 GB, when the RAM holds it). |
 | `--vram-reserve-mib N` | VRAM in MiB the engine leaves free for other programs (default 700). |

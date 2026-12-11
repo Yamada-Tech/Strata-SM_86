@@ -7437,11 +7437,25 @@ def build_engine(gpu, vision, yes, llama, toolkit=None) -> Path:
 
 
 # ------------------------------------------------------------------------------------------------ the data folder
-# The model files - the GGUFs, the prepared packs and the MTP layer, 70-120 GB - live in a data folder NEXT TO the
-# Strata folder (`Strata-data`), not inside it: updating Strata by unzipping a new copy used to give a new, empty
-# folder and a full download again.  Where it is, and which Strata folders this user ran, is kept in a small
-# per-user file, so every Strata folder on the PC finds the same files.
+# The model files - the GGUFs, the prepared packs and the MTP layer, 70-120 GB - live in one data folder named
+# `Strata-data`.  A fresh checkout keeps it INSIDE the folder START-HERE.bat runs in, so a clone needs nothing else;
+# an older Strata kept it NEXT TO the Strata folder, and that place is still found and gathered (data_folder).  Where
+# it is, and which Strata folders this user ran, is kept in a small per-user file, so every Strata folder on the PC
+# finds the same files; the first setup asks, and --data-dir (always an absolute path) chooses it without asking.
 DATA_ITEMS = ("models", "packs", "mtp")
+
+
+def default_data_folder() -> Path:
+    """Where the model files go when nothing was chosen and nothing was remembered: `Strata-data` INSIDE the Strata
+    folder (the folder START-HERE.bat was run in).  Under Strata Control (the desktop app) it stays BESIDE the install
+    folder, which is not a place for 100 GB of model files."""
+    return home().parent / "Strata-data" if CONTROL else strata_folder() / "Strata-data"
+
+
+def old_default_data_folder() -> Path:
+    """The place the data folder had before 0.2.29: `Strata-data` next to the Strata folder, not inside it.  Kept as a
+    place to find model files, so an install made there is never downloaded again."""
+    return (strata_folder() if home() == ROOT else home()).parent / "Strata-data"
 
 
 LOW_RAM_HEADROOM_GB = 10   # RAM beside the experts (GiB, as ram_gb() counts): the OS, the engine's other buffers, the server
@@ -7878,26 +7892,57 @@ def same_folder(a: Path, b: Path) -> bool:
         return os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
 
 
+def ask_data_folder(default: Path) -> str:
+    """The first setup asks where the model files go (0.2.29, the owner): Enter takes the default inside this folder,
+    and anything else has to be a whole (absolute) path - a relative one would mean a different folder depending on
+    where START-HERE.bat was started from."""
+    flush_typed_ahead()
+    say()
+    say(f"  Where should the model files go? Enter takes {default}.")
+    say("  Another folder: type its whole path, for example D:\\Strata-data (it is remembered for the next time).")
+    while True:
+        try:
+            a = input("  Model folder: ").strip()
+        except EOFError:                                # nobody to answer: the default, and the next run can be asked again
+            return str(default)
+        if not a or a.lower() in ("y", "yes", "default", "enter"):
+            return str(default)
+        p = Path(os.path.expandvars(a)).expanduser()
+        if p.is_absolute():
+            return str(p)
+        say(f"  give a whole folder path, for example D:\\Strata-data or {Path.cwd() / a}")
+
+
 def data_folder(requested: str | None, move: bool = False, yes: bool = True, set_default: bool = False) -> tuple:
     """(the data folder, folders that still hold model files and are used where they are).
+
+    The folder is the person's choice: with no --data-dir and nothing remembered (the first setup) it is asked
+    (ask_data_folder, an absolute path or Enter for `Strata-data` inside this folder), and a saved folder that cannot
+    be used is asked again.  --yes never asks and takes the remembered folder or that default.
 
     A --data-dir that names a NEW folder never moves anything by itself.  When model files already exist elsewhere,
     the person is asked: keep them where they are and use the new folder for new downloads (the answer with --yes
     or when nobody can answer), or move them in (`move`, --move-data, or the answer "move").  Only a move, or
     --set-default-data-dir, or a PC with no model files anywhere, changes the remembered data folder.  Without
-    --data-dir the model files of this folder and of earlier Strata folders on the same drive are gathered into the
-    remembered data folder and their configs point there (that is the data folder's own job)."""
+    --data-dir the model files of this folder, of the old default place beside it and of earlier Strata folders on the
+    same drive are gathered into the chosen data folder and their configs point there (that is the data folder's own job)."""
     settings = load_settings()
-    remembered = Path(settings["data_dir"]) if settings.get("data_dir") else (strata_folder() if home() == ROOT else home()).parent / "Strata-data"
-    dest = Path(requested).expanduser().resolve() if requested else remembered
+    if requested is not None and not Path(requested).expanduser().is_absolute():
+        fail(f"--data-dir {requested} is not a whole folder path",
+             "give the whole path, e.g. D:\\Strata-data or /mnt/big/Strata-data; nothing was downloaded or changed")
+    remembered = Path(settings["data_dir"]) if settings.get("data_dir") else default_data_folder()
     from strata_control import folders
+    bad = folders.problem(remembered) if settings.get("data_dir") else None
+    if bad:                                             # an unusable folder saved earlier: go back to the default and say so; never keep it
+        warn(f"The data folder saved before cannot be used ({bad[0]}) Using {default_data_folder()} instead.")
+        remembered = default_data_folder()
+        settings = {k: v for k, v in settings.items() if k != "data_dir"}
+    if requested is None and not yes and not settings.get("data_dir"):
+        requested = ask_data_folder(remembered)         # the first setup on this PC (or a saved folder that cannot be used)
+    dest = Path(requested).expanduser().resolve() if requested else remembered
     bad = folders.problem(dest)
     if bad and requested:
         fail(folders.without_nothing_changed(bad)[:400], "Nothing was downloaded or changed, and the folder was not saved as your data folder.")
-    if bad and settings.get("data_dir"):                # an unusable folder saved earlier: go back to the default and say so; never keep it
-        warn(f"The data folder saved before cannot be used ({bad[0]}) Using {(strata_folder() if home() == ROOT else home()).parent / 'Strata-data'} instead.")
-        remembered = dest = (strata_folder() if home() == ROOT else home()).parent / "Strata-data"
-        settings = {k: v for k, v in settings.items() if k != "data_dir"}
     try:
         dest.mkdir(parents=True, exist_ok=True)
     except OSError as e:                                # e.g. no write access next to the Strata folder
@@ -7906,7 +7951,7 @@ def data_folder(requested: str | None, move: bool = False, yes: bool = True, set
     elsewhere = []
     # #198: the data folder remembered before (a --data-dir to a new place) is a source too, and so is a Strata-data
     # folder nested in any of them (an install that kept its models one level down)
-    sources = [home(), *other_installs(settings)]
+    sources = [home(), old_default_data_folder(), *other_installs(settings)]
     if settings.get("data_dir") and not same_folder(Path(settings["data_dir"]), dest):
         sources.append(Path(settings["data_dir"]))
     sources += [f / "Strata-data" for f in list(sources) if not same_folder(f / "Strata-data", dest)]
@@ -7983,10 +8028,10 @@ def data_folder_in_place() -> tuple:
     the settings and nothing else: no folder is created, nothing is moved or copied, no setting is saved.  The run
     configs name their model files, so an install made by an earlier Strata starts from where it is."""
     settings = load_settings()
-    dest = Path(settings["data_dir"]) if settings.get("data_dir") else (strata_folder() if home() == ROOT else home()).parent / "Strata-data"
+    dest = Path(settings["data_dir"]) if settings.get("data_dir") else default_data_folder()
     from strata_control import folders
     if settings.get("data_dir") and folders.problem(dest):      # a folder saved earlier that cannot be used: the default, and it is not kept
-        dest = (strata_folder() if home() == ROOT else home()).parent / "Strata-data"
+        dest = default_data_folder()
     return dest, []
 
 
@@ -8147,17 +8192,20 @@ def _drop_flags(cfg: dict, flags) -> list[str]:
     return gone
 
 
-def qwen4_off_cleaner(a, loop_on: bool):
+def qwen4_off_cleaner(a, loop_on: bool, cvec_on: bool | None = None):
     """The `after_carry` of a Qwen4 setup run: what this run says is OFF is off in the file it writes.  carry_over keeps every key setup does not write, and setup writes the Loop and the draft-layer
     keys only when they are on, so an earlier On came back after `--loop off` / `--mtp off`; the engine then started with `--loop-adapter … --loop-passes 2` / `--mtp … --spec 3` from the stale keys and
     from the Loop flags the app keeps in "user_args" (either spelling).  Said off here (or Loop asked for where the engine has none): the keys, the flags in "args" and in "user_args" go, and an explicit
     `--mtp off` also writes the app's own switch ("mtp": false), which serve reads at every start; a run with no --mtp word is Drafting Auto (the default) and clears that switch, so Off -> Auto works from a host that
     sends no word for Auto.  Loop is opt-in: a run that does not say `--loop on` leaves it off (the app passes `--loop on` for a person who has it on); the draft layer
-    keeps the earlier choice when nothing is said."""
+    keeps the earlier choice when nothing is said.  The uncensored control vector (0.2.29) is asked for, so a run that asks nobody keeps the earlier answer: its flags are dropped only when this run
+    says `--uncensored off` or when the vector could not be taken (`cvec_on` False)."""
     def clean(cfg: dict) -> None:
         if cfg.get("arch") != qwen4_family.ARCH:
             return
         said_loop, said_mtp = getattr(a, "loop", None), qwen4_mtp_choice(a)
+        if getattr(a, "uncensored", None) == "off" or cvec_on is False:
+            _drop_flags(cfg, frozenset(qwen4_family.ALL_CVEC_FLAGS))
         if said_loop != "on" or not loop_on:                   # Loop is opt-in (qwen4_family.DEFAULT_LOOP off, `--loop on` asks): a run that does not ask leaves it OFF, so a re-setup after Off, from a host that never sends `--loop off`, does not bring it back
             for key in (qwen4_family.LOOP_CONFIG_KEY, qwen4_family.LOOP_DIRECT_CONFIG_KEY):
                 cfg.pop(key, None)
@@ -12324,10 +12372,12 @@ def qwen4_gguf_metal_mtp(a, prep: Path, folder: Path, own: bool, trunk, extra_di
     return rt if gguf.is_file() else None
 
 
-def install_qwen4_gguf(a, family, fam, gpu, hip, amd, cuda_tk, port, adopted, *, model, ctx, tag, folder, own, backend, vram_gib, ram_gib, unified, vision, mtp_mode, effort, loop_on, ple_asked, kv=None):
+def install_qwen4_gguf(a, family, fam, gpu, hip, amd, cuda_tk, port, adopted, *, model, ctx, tag, folder, own, backend, vram_gib, ram_gib, unified, vision, mtp_mode, effort, loop_on, ple_asked, kv=None, cvec=None):
     """Steps 2-7 for a GGUF build of Qwen4-35B-A3B (`model`: UD-Q4_K_XL, UD-IQ4_XS or UD-IQ3_XXS, Unsloth's quants, community-supported), run by the same engine of the shape q4_lite: the two shards (shard 2 holds
     the PLE table, the same file for every quant: no separate PLE download), the picture reader and the MTP drafter when wanted, the trunk view and the pack prepared at install, the engine arguments from
-    qwen4_family.gguf_engine_args (the same for every quant)."""
+    qwen4_family.gguf_engine_args (the same for every quant).  `cvec` (0.2.29) is the uncensored control vector's path, or
+    None: the engine's own control-vector flags go into the arguments, so every later start (serve, the app, the start
+    script) runs the model without its refusals without asking again."""
     qwen4_gguf_tool(qwen4_family.GGUF_SPLIT_TOOL, "prepares the " + model + " file for the engine", model)       # before anything is downloaded
     if ple_asked:
         warn(f"--ple does not apply to {model}: its second file holds the PLE table")
@@ -12468,7 +12518,8 @@ def install_qwen4_gguf(a, family, fam, gpu, hip, amd, cuda_tk, port, adopted, *,
         warn(f"the picture reader program ({VEXE}) is not in the engine package yet: pictures are off for now")
         mmproj = None
     spec_k = qwen4_fit.mtp_spec_k((gpu or {}).get("name"))                  # K = 3 on every card (Q4-SMALL's matrix), a per-card override in qwen4_fit.MTP_SPEC_BY_CARD
-    args = qwen4_family.gguf_engine_args(trunk, shard2, pack=pack, profile=profile, vision=mmproj, loop=loop_path, ctx=ctx, kv=kv, vram_gb=None if unified else vram_gib, ram_gb=ram_gib, unified=unified, backend=backend)         # the MTP runtime is a config key, turned into --mtp <rt> --spec 4 --spec-min-p 0.5 (in place of --spec 2) at the start
+    args = qwen4_family.gguf_engine_args(trunk, shard2, pack=pack, profile=profile, vision=mmproj, loop=loop_path, ctx=ctx, kv=kv, vram_gb=None if unified else vram_gib, ram_gb=ram_gib, unified=unified, backend=backend, cvec=cvec)         # the MTP runtime is a config key, turned into --mtp <rt> --spec 4 --spec-min-p 0.5 (in place of --spec 2) at the start; the control vector (cvec) is a flag pair of its own
+    ok(f"Uncensored: on ({Path(str(cvec)).name}). {qwen4_family.UNCENSORED_WORDS}" if cvec else f"Uncensored: off. {qwen4_family.UNCENSORED_OFF_NOTE}")
     cfg = {"exe": engine_exe(eng), "args": args, "cwd": str(ROOT), "tokenizer": str(tokdir), "model_name": qwen4_family.model_key(model), "arch": fam["arch"],
            "log": str(home() / f"strata-{tag.lower()}.log"), "lib_dirs": lib_dirs, "port": port, "drafting": "off",
            **qwen4_family.effort_keys(effort)}
@@ -12505,7 +12556,8 @@ def install_qwen4_gguf(a, family, fam, gpu, hip, amd, cuda_tk, port, adopted, *,
         cfg["open_browser"] = a.browser
     cfg_path = home() / f"strata-{tag.lower()}.json"
     cfg_path.parent.mkdir(parents=True, exist_ok=True)             # #7012: the install folder may not exist yet (write_run_script creates it too; the config is written first)
-    write_setup_config(cfg_path, cfg, adopted if adopted is not None and adopted.name == cfg_path.name else None, explicit_args(a), after_carry=qwen4_off_cleaner(a, loop_on))
+    write_setup_config(cfg_path, cfg, adopted if adopted is not None and adopted.name == cfg_path.name else None, explicit_args(a),
+                       after_carry=qwen4_off_cleaner(a, loop_on, getattr(a, "_qwen4_cvec_state", None)))
     script = write_run_script(tag, cfg_path, port, cfg.get("open_browser") is not False)
     ok(f"start script: {script.name}")
     say()
@@ -12525,14 +12577,107 @@ def qwen4_effort(a) -> str:
     return qwen4_family.effort_of(getattr(a, "effort", None)) or qwen4_family.effort_of(getattr(a, "thinking", None)) or qwen4_family.DEFAULT_EFFORT
 
 
-def qwen4_loop_wanted(a, build=None, backend=None) -> bool:
-    """Loop (2 steps: the model runs each word twice): `--loop on|off`, off unless asked (qwen4_family.DEFAULT_LOOP).  Its file is fetched only when it is on, and it counts only where the engine
-    supports it for this build and backend (qwen4_family.LOOP_READY)."""
+def qwen4_loop_wanted(a, build=None, backend=None, ask_too: bool = True) -> bool:
+    """Loop (2 steps: the model runs each word twice): `--loop on|off`; a setup that asks questions is ASKED when the
+    engine takes the Loop for this build and backend (0.2.29, the owner), so the choice is not buried in a command line.
+    A run that asks nobody (the app, `--yes`) leaves it off, as before (qwen4_family.DEFAULT_LOOP).  Its file is fetched
+    only when it is on, and it counts only where the engine supports it (qwen4_family.LOOP_READY).  `ask_too` False is a
+    look-ahead only (a size estimate): nothing is asked and nothing is remembered."""
     word = getattr(a, "loop", None)
     if word == "on" and not qwen4_family.loop_ready(build, backend):
         warn(qwen4_family.loop_coming_note(build, backend))       # coming: --loop on behaves as off (no key, no flags, no download)
         return False
-    return word == "on" if word in ("on", "off") else bool(qwen4_family.DEFAULT_LOOP)
+    if word in ("on", "off"):
+        return word == "on"
+    if ask_too and not getattr(a, "yes", True) and qwen4_family.loop_ready(build, backend):
+        word = ask("Loop (2 steps)? The model reads every word twice: slower, and the answer comes without thinking",
+                   ["on", "off"], "off", False)
+        a.loop = word                                             # asked once per setup run: the steps below read the answer back
+    return word == "on"
+
+
+def qwen4_cvec_folder(data: Path) -> Path:
+    """Where this computer keeps its control vectors: <data folder>/control (small files, one per model)."""
+    return Path(data) / qwen4_family.CVEC_DIR
+
+
+def qwen4_cvec_previous(a, cfg_path: Path, adopted: Path | None = None) -> str | None:
+    """The control vector an earlier run config of this model names (the answer a run that asks nobody keeps): this
+    folder's own config, or the install of an earlier Strata this one took over.  None when neither names one."""
+    for cfg_file in (cfg_path, adopted if adopted is not None and adopted.name == cfg_path.name else None):
+        if cfg_file is None or not cfg_file.is_file():
+            continue
+        try:
+            found = qwen4_family.cvec_of_args(json.loads(cfg_file.read_text(encoding="utf-8-sig")).get("args"))
+        except (OSError, ValueError, AttributeError):
+            continue
+        if found:
+            return found
+    return None
+
+
+def qwen4_cvec_fetch(a, data: Path, model_folder: Path | None = None) -> Path | None:
+    """The uncensored control vector (qwen4_family.CVEC_FILE, 321 KB) as <data>/control/<file>: taken where it already is,
+    or downloaded from the repository that publishes it, checked against the pinned size and SHA-256.  None when it is
+    nowhere and cannot be fetched (one warning, the install goes on with the model's refusals).  Never shipped in the
+    repository: the file comes from Hugging Face at setup."""
+    pins = (qwen4_family.CVEC_SIZE, qwen4_family.CVEC_SHA256)
+    for p in (qwen4_cvec_folder(data) / qwen4_family.CVEC_FILE,
+              *(qwen4_cvec_folder(d) / qwen4_family.CVEC_FILE for d in (data_folder_in_place()[0],)),
+              *([Path(model_folder) / qwen4_family.CVEC_FILE] if model_folder is not None else [])):
+        try:
+            if p.is_file() and p.stat().st_size == pins[0]:
+                verify_sha256(p, *pins)
+                return p
+        except (OSError, SystemExit):
+            continue                                              # not the file (or unreadable): the next place, then the download
+    dst = qwen4_cvec_folder(data) / qwen4_family.CVEC_FILE
+    try:
+        download(qwen4_family.cvec_url(hf_endpoint()), dst, qwen4_family.CVEC_FILE, expect=pins)
+    except SystemExit:
+        return None
+    return dst
+
+
+def qwen4_uncensored_choice(a, build, backend, data: Path, model_folder: Path | None = None, previous: str | None = None) -> str | None:
+    """The uncensored choice of a Qwen4-35B-A3B install: the vector's path, or None (the model keeps its refusals).
+
+    `--uncensored on|off` decides.  A model whose own repository says it was made without refusals is not asked (there is
+    nothing to remove).  Otherwise a setup that asks questions IS ASKED (0.2.29, the owner).  A run that asks nobody - the
+    desktop app, or --yes - keeps what an earlier config of the same model had (`previous`) and is otherwise off, so a
+    fresh install takes the same path as the last release.  An engine program that takes no control vector
+    (qwen4_family.CVEC_READY: the standalone strata-q4-lite, a Mac) never gets it.
+
+    The run's answer is kept on the namespace (`a.uncensored`) and its OUTCOME on `a._qwen4_cvec_state`: True (the vector
+    is in this start), False (this run says it is not: an earlier config's flags are stripped) or None (nobody decided:
+    what an earlier config had is kept)."""
+    a._qwen4_cvec_state = None
+    if not qwen4_family.cvec_ready(build, backend):
+        if getattr(a, "uncensored", None) == "on":
+            warn(qwen4_family.cvec_coming_note(build, backend))
+        a._qwen4_cvec_state = False                      # the engine program takes no such flag: none may stay in the config
+        return None
+    word = getattr(a, "uncensored", None)
+    if word == "off":
+        a._qwen4_cvec_state = False
+        return None
+    if qwen4_family.looks_uncensored(build):
+        say("  " + qwen4_family.UNCENSORED_ALREADY.format(qwen4_family.external_repo(build) or build))
+        return None
+    if word != "on":
+        word = ask(qwen4_family.UNCENSORED_ASK, ["on", "off"], "on" if previous else "off", bool(getattr(a, "yes", True)),
+                   shown="on" if previous else "off")
+        a.uncensored = word
+    if word != "on":
+        a._qwen4_cvec_state = False if word == "off" else None
+        return None
+    found = qwen4_cvec_fetch(a, data, model_folder)
+    if found is None:
+        warn(qwen4_family.UNCENSORED_MISSING_NOTE.format(file=qwen4_family.CVEC_FILE, folder=qwen4_cvec_folder(data)))
+        a._qwen4_cvec_state = False
+        return None
+    a._qwen4_cvec_state = True
+    return str(found)
 
 
 def qwen4_ple_choice(a) -> str | None:
@@ -12805,7 +12950,8 @@ def install_qwen4_metal(a, family, fam, gpu, port, adopted, *, model, ctx, tag, 
     if a.browser is not None:
         cfg["open_browser"] = a.browser
     cfg_path = home() / f"strata-{tag.lower()}.json"
-    write_setup_config(cfg_path, cfg, adopted if adopted is not None and adopted.name == cfg_path.name else None, explicit_args(a), after_carry=qwen4_off_cleaner(a, loop_on))
+    write_setup_config(cfg_path, cfg, adopted if adopted is not None and adopted.name == cfg_path.name else None, explicit_args(a),
+                       after_carry=qwen4_off_cleaner(a, loop_on, getattr(a, "_qwen4_cvec_state", None)))
     script = write_run_script(tag, cfg_path, port, cfg.get("open_browser") is not False)
     ok(f"start script: {script.name}")
     say()
@@ -12850,7 +12996,7 @@ def install_qwen4(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted):
                  "check the address, or use one of: " + ", ".join(qwen4_family.ALL_BUILDS))
         ok(f"external repository: {qwen4_family.external_repo(model)}"
            + (f" ({_EXT_CHOICE.get('variant')})" if _EXT_CHOICE.get("variant") else "")
-           + f", {qwen4_gguf_download_gb(vision=vision, mtp=mtp_mode != 'off', loop=qwen4_loop_wanted(a, model, backend), build=model):.0f} GB of model files")
+           + f", {qwen4_gguf_download_gb(vision=vision, mtp=mtp_mode != 'off', loop=qwen4_loop_wanted(a, model, backend, ask_too=False), build=model):.0f} GB of model files")
         vision = False if "mmproj" not in ext else vision               # the repository holds no picture reader: pictures are off for this model
         model = qwen4_family.external_repo(model)                       # the GGUF path of install_qwen4_gguf runs on it (the same steps 2-7, the files from this repository)
     if model and model not in qwen4_family.ALL_BUILDS and not external:
@@ -12905,12 +13051,16 @@ def install_qwen4(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted):
     tag = qwen4_family.external_key(model) if external and not custom_requested(a) else run_tag(a, family, fam, model)
     folder = qwen4_folder(a)
     own = bool(getattr(a, "gguf_dir", None))
+    # Uncensored (0.2.29, the owner): asked here like Loop and Context, so the choice is not something you have to know a
+    # flag for.  The vector is a separate 0.3 MB file: nothing is edited in the model, and turning it off changes nothing else.
+    cvec = qwen4_uncensored_choice(a, model, backend, data_folder_for(a)[0], folder,
+                                   previous=qwen4_cvec_previous(a, home() / f"strata-{str(tag).lower()}.json", adopted))
     if qwen4_family.is_gguf_build(model) or external:          # the fourth build: Unsloth's GGUF, prepared at install (its own steps 2-7 below); an external repository takes the same path (the files from it)
         # ext_model is the --model string as typed and only exists when one was typed: a build answered by the "Which build?"
         # menu or taken from --gguf-dir lives in model alone, so passing ext_model there gave the GGUF install a None build
         # (the owner's run: `TypeError: can only concatenate str (not "NoneType") to str` at the split-tool line)
         return install_qwen4_gguf(a, family, fam, gpu, hip, amd, cuda_tk, port, adopted, model=ext_model if external else model, ctx=ctx, tag=tag, folder=folder, own=own, backend=backend, vram_gib=vram_gib, ram_gib=ram_gib,
-                                  unified=unified, vision=vision, mtp_mode=mtp_mode, effort=effort, loop_on=loop_on, ple_asked=ple_asked, kv=kv)
+                                  unified=unified, vision=vision, mtp_mode=mtp_mode, effort=effort, loop_on=loop_on, ple_asked=ple_asked, kv=kv, cvec=cvec)
     if qwen4_family.uses_metal_converter(model, backend):         # a .strata tier on a Mac: converted at install, runs on `strata` (Q4-METAL's flow: install_qwen4_metal)
         return install_qwen4_metal(a, family, fam, gpu, port, adopted, model=model, ctx=ctx, tag=tag, folder=folder, own=own, vram_gib=vram_gib, ram_gib=ram_gib, unified=unified, mtp_mode=mtp_mode,
                                    effort=effort, ple_asked=ple_asked, kv=kv, vision=vision, loop_on=loop_on)
@@ -13019,7 +13169,8 @@ def install_qwen4(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted):
     if a.browser is not None:
         cfg["open_browser"] = a.browser
     cfg_path = home() / f"strata-{tag.lower()}.json"
-    write_setup_config(cfg_path, cfg, adopted if adopted is not None and adopted.name == cfg_path.name else None, explicit_args(a), after_carry=qwen4_off_cleaner(a, loop_on))
+    write_setup_config(cfg_path, cfg, adopted if adopted is not None and adopted.name == cfg_path.name else None, explicit_args(a),
+                       after_carry=qwen4_off_cleaner(a, loop_on, getattr(a, "_qwen4_cvec_state", None)))
     script = write_run_script(tag, cfg_path, port, cfg.get("open_browser") is not False)
     ok(f"start script: {script.name}")
     say()
@@ -14601,8 +14752,9 @@ def main() -> int:
                          "that uses the API; remembered for this model, also in run-<model>.bat/.sh)")
     ap.add_argument("--browser", dest="browser", action="store_true",
                     help="open the chat page again when the model is ready (the default; undoes --no-browser)")
-    ap.add_argument("--data-dir", help="where the model files go (~70-120 GB): default Strata-data next to this folder, "
-                                       "remembered for every Strata folder on this PC")
+    ap.add_argument("--data-dir", help="where the model files go (~70-120 GB), as a whole path (D:\\Strata-data): "
+                                       "default Strata-data inside this folder, asked the first time and remembered "
+                                       "for every Strata folder on this PC")
     ap.add_argument("--move-data", action="store_true",
                     help="with --data-dir: move the model files already on this PC into the new folder (without it nothing "
                          "is moved: the old files stay usable and the new folder gets the new downloads)")
@@ -14689,6 +14841,9 @@ def main() -> int:
                     help="Ling-3.2-Air and Qwen4-35B-A3B only: whether it thinks before it answers (default: off; a request can ask the other way). For Qwen4-35B-A3B on = --effort high, off = --effort off")
     ap.add_argument("--loop", choices=("on", "off"), metavar="on|off",
                     help="Qwen4-35B-A3B only: Loop (2 steps). " + qwen4_family.LOOP_WORDS.replace("%", "%%"))
+    ap.add_argument("--uncensored", choices=("on", "off"), metavar="on|off",
+                    help="Qwen4-35B-A3B only: " + qwen4_family.UNCENSORED_WORDS + " The file (0.3 MB) is downloaded at setup; "
+                         "a setup that asks questions asks for it, --yes keeps an earlier answer (off for a new install)")
     ap.add_argument("--effort", choices=list(qwen4_family.EFFORTS), metavar="off|low|high|xhigh",
                     help="Qwen4-35B-A3B only: how much it thinks before it answers (default: " + qwen4_family.DEFAULT_EFFORT + ", the model's own; a request can ask the other way)")
     ap.add_argument("--ple", type=str.lower, choices=[k.lower() for k in qwen4_family.PLE_KINDS], metavar="q4|q8",

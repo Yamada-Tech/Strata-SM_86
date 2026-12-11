@@ -31,6 +31,8 @@ MAC_NO_DRAFT_NOTE = "Drafting is not available for this build on a Mac yet; the 
 MISSING_MMPROJ_NOTE = "the picture reader's file is missing, so the model runs without picture reading; turn Read pictures on to download it again"
 MISSING_REQUIRED_NOTE = "a prepared file ({}) is missing: the model cannot start until it is prepared again (Load the model from the Models page, or run `strata install --model <build>`)"
 NO_MTP_NOTE = "Qwen4-35B-A3B: this engine does not take the MTP sidecar (mtp=0 in its --info --kv line), so it starts without it"
+NO_CVEC_NOTE = "this engine and card do not take the control vector, so the model starts with its refusals; update Strata, or run setup again with --uncensored on"
+MISSING_CVEC_NOTE = "the uncensored control vector ({}) is missing, so the model starts with its refusals; run setup again with --uncensored on"
 
 
 def is_qwen4(cfg) -> bool:
@@ -138,6 +140,13 @@ def _without(args: list, flags: tuple) -> list:
         out.append(args[i])
         i += 1
     return out
+
+
+def _without_whole(args: list, flags: tuple) -> list:
+    """_without for options that take MORE than one value (`--control-vector-layer-range A B`): every value of a group
+    goes with its option, so no stray number is left where the option was (strata_control/user_args.groups)."""
+    from strata_control import user_args
+    return user_args.flat([g for g in user_args.groups([str(a) for a in args]) if user_args.flag_of(g) not in flags])
 
 
 def bare_vision(args: list) -> list:
@@ -258,6 +267,20 @@ def extra_args(cfg: dict, base_args: list, exe: str | None = None, *, announce: 
                 args += pair
         if announce:
             print(f"[strata] Qwen4-35B-A3B: {qwen4_family.LOOP_WORDS}", flush=True)
+    # the uncensored choice (0.2.29): setup writes the engine's control-vector flags into the arguments, so a start
+    # needs no new key.  An engine program that does not take them (`strata-q4-lite`, a Mac) never sees them: the start
+    # would end there; and a vector file that is gone leaves the model running WITH its refusals, said once.
+    cvec = qwen4_family.cvec_of_args(args)
+    if cvec is not None:
+        why = None                                       # why the vector cannot be used here, or None to keep it
+        if not qwen4_family.cvec_ready(build, be):
+            why = NO_CVEC_NOTE
+        elif not Path(str(cvec)).is_file():
+            why = MISSING_CVEC_NOTE.format(Path(str(cvec)).name)
+        if why:
+            args = _without_whole(args, qwen4_family.ALL_CVEC_FLAGS)
+            if announce:
+                print(f"[strata] Qwen4-35B-A3B: {why}", flush=True)
     return args
 
 
