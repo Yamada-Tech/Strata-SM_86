@@ -260,11 +260,12 @@ class Install(unittest.TestCase):
             ram = kw.pop("ram", 64)
             vram = kw.pop("vram_gb", 24.0)
             seed = kw.pop("seed", ())                                  # files of the model already on the disk (a Load / Prepare of an existing model, not a fresh download)
+            menu_answer = kw.pop("menu_answer", False)                 # no --model: the build comes from the "Which build?" menu (the owner's interactive run)
             unified = backend == "metal"
             written, says, fetched = {}, [], []
             gpu = {"index": 0, "name": "Test card", "vram_gb": vram, "count": 1, "arch": arch}
             a = ns(context=kw.pop("context", 65536), models_dir=str(root / "models"), rope_scaling=None, rope_scale=None, kv=kw.pop("kv", None), resident_budget_gib=None, low_ram=None,
-                   backend=None, gpu=None, host=None, api_key=None, browser=None, no_start=True, **kw)
+                   backend=None, gpu=None, host=None, api_key=None, browser=None, no_start=True, **({"yes": False} if menu_answer else {}), **kw)
             eng = root / "engine"
             eng.mkdir()
             tok = root / "data" / "packs" / "tok"
@@ -285,6 +286,11 @@ class Install(unittest.TestCase):
                            engine_exe=lambda e: "component:strata-q4-lite", run_tag=lambda a, family, fam, model: fam["tag"] + model.lower(),
                            qwen4_tokenizer_dir=lambda *x, **y: tok, qwen4_fetch=fake_fetch, qwen4_backend=lambda *x, **y: backend,
                            hy4_pc=(lambda g, r: (None, float(r), True)) if unified else (lambda g, r: (g.get("vram_gb"), float(r), False)), explicit_args=lambda a: [])
+            if menu_answer:
+                def fake_ask(question, choices, default, yes, shown=None):    # the "Which build?" menu answered by its first number (a .strata tier), every other question by its default
+                    says.append(question)
+                    return "1" if question == "Which build?" else default
+                patches["ask"] = fake_ask
             with mock.patch.multiple(setup, **patches):
                 rc = setup.install_qwen4(a, "qwen4-35b-a3b", gpu, backend == "hip", [], None, False, 8080, ram, None)
             return rc, written, says, fetched, root
@@ -333,6 +339,16 @@ class Install(unittest.TestCase):
         for vram, ram, build in ((12.0, 32, "Compact"), (16.0, 32, "Compact"), (24.0, 64, "Balanced"), (32.0, 128, "Ultra")):
             _, w, _, _, _ = self.run_install(vram_gb=vram, ram=ram)
             self.assertEqual(w["cfg"]["model_name"], f"qwen4-35b-a3b-{build.lower()}", (vram, ram))
+
+    def test_a_strata_build_answered_by_the_menu_reaches_the_install(self):
+        """The same interactive path as the GGUF case, for the .strata tiers: the answered build must reach the install as a
+        name (the `ext_model=None` crash of the owner's `Which build?` run could have hidden a sibling here)."""
+        rc, w, says, fetched, root = self.run_install(vram_gb=12.0, ram=32, ple="q4", menu_answer=True)
+        self.assertEqual(rc, 0)
+        self.assertIn("Which build?", says)                                                 # the menu really was asked (yes=False)
+        self.assertEqual(fetched[:2], ["Qwen4-35B-A3B-Compact.strata", "Qwen4-35B-A3B-PLE-Q4.gguf"])
+        self.assertEqual(w["cfg"]["model_name"], "qwen4-35b-a3b-compact")
+        self.assertEqual(w["path"].name, "strata-qwen4-35b-a3b-compact.json")
 
     def test_ple_q8_when_the_ram_allows_and_when_asked(self):
         _, w, _, fetched, _ = self.run_install(vram_gb=32.0, ram=128)
@@ -500,14 +516,15 @@ class GgufBuild(unittest.TestCase):
             vram = kw.pop("vram_gb", 24.0)
             ram = kw.pop("ram", 64)
             model = kw.pop("model", "UD-Q4_K_XL")
+            menu_answer = kw.pop("menu_answer", False)                 # no --model: the build comes from the "Which build?" menu (the owner's interactive run)
             seed = kw.pop("seed", ())                                  # "shards": the model's two shards are already on the disk; "rt": and the draft layer's runtime too
             backend_name = kw.pop("backend_name", None)                # "metal": the install runs as on a Mac
             mtp_here = kw.pop("mtp_here", False)                       # (Mac) MTP.strata is already on the disk
             optional_fails = kw.pop("optional_fails", False)           # (Mac) MTP.strata cannot be fetched
             written, says, ran, downloaded = {}, [], [], []
             gpu = {"index": 0, "name": "Test card", "vram_gb": vram, "count": 1, "arch": "86"}
-            a = ns(model=model, context=65536, models_dir=str(root / "models"), rope_scaling=None, rope_scale=None, kv=kw.pop("kv", None), resident_budget_gib=None, low_ram=None,
-                   backend=None, gpu=None, host=None, api_key=None, browser=None, no_start=True, **kw)
+            a = ns(model=None if menu_answer else model, context=65536, models_dir=str(root / "models"), rope_scaling=None, rope_scale=None, kv=kw.pop("kv", None), resident_budget_gib=None, low_ram=None,
+                   backend=None, gpu=None, host=None, api_key=None, browser=None, no_start=True, **({"yes": False} if menu_answer else {}), **kw)
             eng = root / "engine"
             eng.mkdir()
             (eng / setup.VEXE).write_bytes(b"vision")           # the picture reader program of the engine package
@@ -555,6 +572,11 @@ class GgufBuild(unittest.TestCase):
                            write_setup_config=lambda path, cfg, *x, **y: written.update(path=path, cfg=cfg), write_run_script=lambda *x, **y: Path("run.bat"),
                            engine_exe=lambda e: "component:strata-q4-lite", run_tag=lambda a, family, fam, model: fam["tag"] + model.lower(),
                            hy4_pc=lambda g, r: (g.get("vram_gb"), float(r), False), explicit_args=lambda a: [])
+            if menu_answer:
+                def fake_ask(question, choices, default, yes, shown=None):    # the "Which build?" menu answered by number: the chosen quant is the last block of the menu (qwen4_fit rows + GGUF_BUILDS)
+                    says.append(question)
+                    return str(len(choices) - len(qwen4_family.GGUF_BUILDS) + qwen4_family.GGUF_BUILDS.index(model) + 1) if question == "Which build?" else default
+                patches["ask"] = fake_ask
             if backend_name:
                 patches["qwen4_backend"] = lambda *x, **y: backend_name
                 if backend_name == "metal":
@@ -751,6 +773,19 @@ class GgufBuild(unittest.TestCase):
                 self.assertTrue(any(u.endswith("/" + qwen4_family.gguf_remote(quant)["shard2"]) for u in downloaded), downloaded)      # shard 2: one file, fetched once
                 self.assertTrue(all(f"/resolve/{qwen4_family.GGUF_REVISION}/" in u for u in downloaded), downloaded)                              # every file at the one pinned revision
                 self.assertTrue(any(f"{quant} (Unsloth GGUF)" in s or f"Unsloth's {quant} GGUF" in s for s in says), says)
+
+    def test_a_build_answered_by_the_menu_reaches_the_gguf_install(self):
+        """The owner's run (2026-12-10): `setup` with no --model, "Which build?" answered by number. `ext_model` is the
+        --model string as typed, None here, and it was passed to install_qwen4_gguf as the build whatever the menu answered -
+        the install died with `TypeError: can only concatenate str (not "NoneType") to str` before Step 2."""
+        rc, w, says, ran, downloaded, root = self.run_install(model="UD-Q8_K_XL", menu_answer=True)
+        self.assertEqual(rc, 0)
+        self.assertIn("Which build?", says)                                                 # the menu really was asked (yes=False)
+        folder = root / "models" / "qwen4-35b-a3b"
+        self.assertEqual(w["cfg"]["model_name"], "qwen4-35b-a3b-ud-q8_k_xl")                # the answered build is the installed one
+        self.assertEqual(ran[0][2], "--gguf")
+        self.assertEqual(Path(ran[0][3]).name, qwen4_family.GGUF_QUANTS["UD-Q8_K_XL"]["shard1"][0])
+        self.assertEqual(Path(w["path"]).name, "strata-qwen4-35b-a3b-ud-q8_k_xl.json")
 
     def test_the_second_quant_finds_the_shared_files_already_there(self):
         for quant in ("UD-IQ4_XS", "UD-IQ3_XXS"):

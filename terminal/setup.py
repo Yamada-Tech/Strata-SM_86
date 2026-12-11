@@ -8659,10 +8659,78 @@ def model_config(path: Path) -> bool:
     return False
 
 
+_SLASH_CONFIGS_DONE: set = set()        # installs whose "/" run configs were already moved this run
+
+
+def move_slash_configs(install: Path) -> list:
+    """Move the run configs of one install that a "/" in their name wrote into a folder, and their log, Chat settings and
+    start script with them; the moved configs are returned.
+
+    `--model hf:<owner>/<repo>` names a model with a "/", and a "/" in a run config's name (strata-<name>.json) is a folder:
+    such an install wrote strata-<owner>/<repo>.json, and installed_configs lists this folder's strata-*.json, so the next
+    START-HERE found no model and asked for it again (the owner's PC, 2026-12-11). Nothing is renamed twice, and a config
+    that already sits at the top level is never touched: an install reads and starts its model as before. Only a folder
+    named strata-* and a file that really is a run config are moved; the log path inside the config follows the new name."""
+    install = Path(install)
+    if str(install) in _SLASH_CONFIGS_DONE:
+        return []
+    _SLASH_CONFIGS_DONE.add(str(install))
+    moved: list = []
+    try:
+        folders = [p for p in sorted(install.iterdir()) if p.is_dir() and p.name.startswith("strata-")]
+    except OSError:
+        return []
+    for folder in folders:
+        # inside such a folder the file itself has no strata- prefix: the "/" put it there (strata-<owner>/<repo>.json),
+        # so every .json of it is read (the Chat settings belong to it and move with it, not a config of their own)
+        for old in sorted(p for p in folder.iterdir()
+                          if p.is_file() and p.suffix == ".json"
+                          and not p.name.endswith((".shared-settings.json", ".choices.json"))):
+            if not model_config(old):
+                continue
+            key = f"{folder.name[len('strata-'):]}.{old.stem}".replace(".", "-").lower()
+            new = install / f"strata-{key}.json"
+            if new.exists():                                   # the move happened already by hand: leave both, change nothing
+                continue
+            cfg = json.loads(old.read_text(encoding="utf-8-sig"))
+            if cfg.get("log"):                                 # the log keeps its old path: the server would write there again
+                cfg["log"] = str(install / f"strata-{key}.log")
+            try:
+                for src, dst in [(old, new)] + [(old.with_name(old.stem + ext), new.with_name(new.stem + ext))       # its log, .bak, Chat settings, .cmd: model_reset.sidecars
+                                                for ext in (".log", ".json.bak", ".shared-settings.json", ".cmd")] + [
+                        (install / f"run-{folder.name[len('strata-'):].lower()}" / (old.stem.lower() + s),   # the start script write_run_script made: the same "/" made it a folder
+                         install / f"run-{key}{s}") for s in (".bat", ".sh")]:
+                    if src.is_file() and not dst.exists():
+                        src.parent.mkdir(parents=True, exist_ok=True)
+                        atomic.replace(src, dst)
+                write_config(new, cfg)                         # writes the new path, and marks the log path that changed
+                write_run_script(key, new, cfg.get("port") or 8080,                         # the start script names the config by its file: made again for the new name
+                                   cfg.get("open_browser") is not False)
+                old.unlink(missing_ok=True)
+                try:
+                    (install / f"run-{folder.name[len('strata-'):].lower()}").rmdir()   # the run- folder the "/" left, when empty
+                except OSError:
+                    pass
+            except OSError as e:
+                warn(f"could not move {old} to a single file name ({e.strerror or e}): it stays where it is")
+                continue
+            moved.append(new)
+        if folder.is_dir():
+            try:
+                folder.rmdir()                                 # empty now: the folder the "/" made is gone
+            except OSError:
+                pass
+    if moved:
+        say(f"  Moved the settings of {', '.join(new.name for new in moved)} to this folder: the model starts with "
+            f"{'START-HERE.bat' if WIN else './setup.sh'} again, and it is listed when several models are installed.")
+    return moved
+
+
 def installed_configs():
     """The model configs of this install, newest first; a DeepSeek one is not among them (this Strata does not run, check, tune or rewrite it:
     retired_configs, strata_control/retired.py)."""
     from strata_control import retired
+    move_slash_configs(home())
     return [p for p in sorted(model_config_files(home()), key=lambda p: p.stat().st_mtime, reverse=True)
             if model_config(p) and not retired.config_file_reason(p)]
 
@@ -8670,6 +8738,7 @@ def installed_configs():
 def retired_configs() -> list:
     """The DeepSeek model configs of this install: left exactly as they are."""
     from strata_control import retired
+    move_slash_configs(home())
     return [p for p in sorted(model_config_files(home())) if model_config(p) and retired.config_file_reason(p)]
 
 
@@ -11715,12 +11784,12 @@ def qwen4_gguf_advise(vram_gib, ram_gib, *, unified: bool = False, ctx=None, vis
     qwen4_family.external_repo): the same rule on the repository's own listing, named by the repository instead of a pinned quant."""
     F = qwen4_fit
     ext = qwen4_family.external_repo(build)
-    shown = ext or build
     build = build if build in qwen4_family.GGUF_BUILDS else qwen4_family.GGUF_BUILD
+    shown = ext or build
+    ple = 0.0
     if ext:
         listing = qwen4_ext_listing(ext) or {}                               # the repository's own two shards (and the picture reader)
         need = (listing["shard1"][1] + listing["shard2"][1]) / F.GIB + F.kv_gib(ctx, kv=kv) + F.WORK_GIB      # the same rule as gguf_plan on the real sizes
-        ple = 0.0
         mode = "resident" if (vram_gib or 0.0) >= need else "hybrid"         # the card holds it whole, else the part that does not fit is read from RAM
         vram_floor = F.gguf_vram_min_gib(build)
     else:
@@ -12117,8 +12186,12 @@ def qwen4_gguf_prepare(folder: Path, shard1: Path, pack: Path, build: str | None
         cmd = [sys.executable, str(qwen4_gguf_tool(qwen4_family.GGUF_SPLIT_TOOL, "prepares the " + (build or qwen4_family.GGUF_BUILD) + " file for the engine", build)), "--gguf", str(source), "--out", str(trunk)]
         if meta_from:
             cmd += ["--meta-from", str(meta_from)]
-        for p in ([shard2] if source == shard1 else []) + list(shard3 or []):      # an external repository: its tensors may sit in the other shards
-            cmd += ["--also", str(p)]
+        # only the extra shards of an external repository go in (--also): the pinned table's shard 2 is the PLE table,
+        # not trunk material, and the old "shard2 when shard 1 holds the tensors" branch made the tool read the
+        # PLE file as extra model data
+        for p in (shard3 or []):
+            if p is not None and Path(p).exists():
+                cmd += ["--also", str(p)]
         run(cmd)
         prepared_files.stamp(trunk, "qwen4_split_gguf")
     prepared_again(pack, "iq_pack")
@@ -12824,11 +12897,19 @@ def install_qwen4(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted):
         ctx = qwen4_fit.max_context_for(model)
         say(f"  {model} takes up to {ctx // 1024}K tokens of context; using {ctx // 1024}K.")
     ok(f"context: {ctx} tokens")
-    tag = run_tag(a, family, fam, model)
+    # An external repository is named "owner/repo": a "/" in the tag would write the run config, its log and its start
+    # script into a folder (strata-<owner>/<repo>.json), where the start of an installed model cannot find them -
+    # installed_configs lists this folder's strata-*.json, so every next run asked for the model again. The tag carries
+    # the repository's file-safe key instead, the same name the config's model_name already carries
+    # (qwen4_family.external_key); the person's own --custom-label build keeps its own tag.
+    tag = qwen4_family.external_key(model) if external and not custom_requested(a) else run_tag(a, family, fam, model)
     folder = qwen4_folder(a)
     own = bool(getattr(a, "gguf_dir", None))
     if qwen4_family.is_gguf_build(model) or external:          # the fourth build: Unsloth's GGUF, prepared at install (its own steps 2-7 below); an external repository takes the same path (the files from it)
-        return install_qwen4_gguf(a, family, fam, gpu, hip, amd, cuda_tk, port, adopted, model=ext_model, ctx=ctx, tag=tag, folder=folder, own=own, backend=backend, vram_gib=vram_gib, ram_gib=ram_gib,
+        # ext_model is the --model string as typed and only exists when one was typed: a build answered by the "Which build?"
+        # menu or taken from --gguf-dir lives in model alone, so passing ext_model there gave the GGUF install a None build
+        # (the owner's run: `TypeError: can only concatenate str (not "NoneType") to str` at the split-tool line)
+        return install_qwen4_gguf(a, family, fam, gpu, hip, amd, cuda_tk, port, adopted, model=ext_model if external else model, ctx=ctx, tag=tag, folder=folder, own=own, backend=backend, vram_gib=vram_gib, ram_gib=ram_gib,
                                   unified=unified, vision=vision, mtp_mode=mtp_mode, effort=effort, loop_on=loop_on, ple_asked=ple_asked, kv=kv)
     if qwen4_family.uses_metal_converter(model, backend):         # a .strata tier on a Mac: converted at install, runs on `strata` (Q4-METAL's flow: install_qwen4_metal)
         return install_qwen4_metal(a, family, fam, gpu, port, adopted, model=model, ctx=ctx, tag=tag, folder=folder, own=own, vram_gib=vram_gib, ram_gib=ram_gib, unified=unified, mtp_mode=mtp_mode,
