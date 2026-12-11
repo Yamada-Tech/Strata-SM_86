@@ -1564,7 +1564,8 @@ static bool gdn_split_win_on() {
     static const bool on = [] {
         const char* v = std::getenv("STRATA_GDN_SPLIT_WIN");
         if (v != nullptr && v[0] == '0') return false;
-        return strata::core::q4_opt_enabled();
+        // STRATA_DEFAULTS=026 turns the whole sm_86 table off (nv_defaults.cpp's rule); an explicit STRATA_GDN_SPLIT_WIN wins either way.
+        return strata::core::q4_opt_enabled() && !strata::qwen_defaults_026();
     }();
     if (!on) return false;
     static strata::core::PerDeviceFlag<> sm86;   // per card: a layer split can mix architectures
@@ -1577,7 +1578,7 @@ static bool gdn_split_win_on() {
             (void) cudaGetLastError();
             return false;
         }
-        return ma == 8 && mi == 6;
+        return ma == 8 && mi == 6 && strata::sm86_series();   // STRATA_SM86_PERF=0 turns it off
     });
 }
 #endif

@@ -1240,6 +1240,7 @@ struct Options {
     /// Unset: `--draft dflash2` means none (the owner's order: the DFlash2 and the MTP layer are never loaded together unless asked); `--draft auto` needs both.
     std::string draft_fallback;
     double draft_conf = 0.0;   ///< --draft-conf P: with --draft dflash2 the window ends where the product of the selector's probabilities falls below P (replaces --spec-min-p)
+    bool draft_conf_set = false;   ///< --draft-conf was given: it wins over the per-card default below (q4_lite sm_86 / desktop Blackwell)
     /// --draft auto (serve): both drafters stay current and each request picks one (its key draft=mtp|dflash2, else draft_rule); the CLI treats auto as dflash2
     bool draft_auto = false;
     std::string draft_rule = "df2";   ///< --draft-rule df2|mtp|learn: what a request without a draft= key gets
@@ -1440,7 +1441,7 @@ void usage() {
                  "  --draft-fallback mtp|none  with --draft dflash2 (default none): none = the MTP layer is not loaded at all, DFlash2 is the only drafter and a DFlash2 that cannot start is an error;\n"
                  "                       mtp = load both, the MTP drafts if DFlash2 cannot start (--draft auto always loads both)\n"
                  "                       (the MTP layer's ~0.9 GiB of VRAM goes to the expert cache; --mtp DIR is still needed for DIR/draft_vocab.bin)\n"
-                 "  --draft-conf P       with --draft dflash2: end the window where the product of the selector's probabilities falls below P (default 0 = --spec-min-p)\n"
+                 "  --draft-conf P       with --draft dflash2: end the window where the product of the selector's probabilities falls below P (default 0.35 on q4_lite sm_86 / desktop Blackwell cc 12.0 with 15 GB or more, else 0 = --spec-min-p)\n"
                  "  --draft auto         (serve) both drafters stay current; a request picks one: draft=mtp|dflash2, else --draft-rule df2|mtp|learn;\n"
                  "                       MTP requests use --draft-mtp-spec N (default 4) and --draft-mtp-min-p P\n"
                  "  --draft-cap N        the widest verify window with --draft dflash2 (default by card: 8 on Strix Halo / iGPU and on Blackwell cc 12.0 with 48 GB or more, 6 on other Blackwell, --spec as given elsewhere)\n"
@@ -4383,7 +4384,7 @@ int main(int argc, char** argv) {
                 std::exit(2);
             }
         }
-        else if (a == "--draft-conf") o.draft_conf = std::clamp(std::atof(next("--draft-conf")), 0.0, 1.0);
+        else if (a == "--draft-conf") { o.draft_conf = std::clamp(std::atof(next("--draft-conf")), 0.0, 1.0); o.draft_conf_set = true; }
         else if (a == "--draft-cap") o.draft_cap = std::max(0, std::atoi(next("--draft-cap")));
         else if (a == "--control-vector") o.cvec_files.push_back({next("--control-vector"), 1.0f});
         else if (a == "--control-vector-scaled") {
@@ -8876,14 +8877,22 @@ int main(int argc, char** argv) {
 #if defined(STRATA_USE_HIP)
                         const int cc_major = 0;
 #else
-                        const int cc_major = dp.major;
+                        const int cc_major = strata::cc_major_of(dp.major);
 #endif
 #if defined(STRATA_USE_HIP)
                         const int cc_minor = 0;
                         const size_t card_bytes = 0;
 #else
-                        const int cc_minor = dp.minor;
+                        const int cc_minor = strata::cc_minor_of(dp.minor);
                         const size_t card_bytes = dp.totalGlobalMem;
+#endif
+#if defined(STRATA_Q4_OPT) && !defined(STRATA_USE_HIP)
+                        // The card's measured --draft-conf (b75c4e75b's rule, upstream): 0.35 on a desktop Blackwell cc 12.0 with 15 GB or more and on an
+                        // Ampere sm_86 card with STRATA_SM86_PERF not 0, each only outside STRATA_DEFAULTS=026; an explicit --draft-conf keeps its value.
+                        if (!o.draft_conf_set && strata::core::q4_opt_enabled() && !strata::qwen_defaults_026() &&
+                            ((strata::sm120_series() && strata::core::dflash2_blackwell_w8(cc_major, cc_minor, card_bytes)) ||
+                             (strata::cc_of(cc_major, cc_minor) == 86 && strata::sm86_series())))
+                            o.draft_conf = 0.35;
 #endif
                         const int cap = o.draft_cap > 0 ? o.draft_cap : strata::core::dflash2_auto_cap(uma, cc_major, cc_minor, card_bytes);
                         if (cap > 0 && o.spec > cap) {
