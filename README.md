@@ -33,12 +33,9 @@ Requirements: Windows 10/11 x64, an NVIDIA or AMD GPU and driver, MSVC (Build To
 CMake + Ninja, Python 3.10+. `START-HERE.bat` installs the Python venv and the engine for you on the
 first run.
 
-1. **Get the engine** — the built binary is **`terminal/strata.exe`**, which ships in this repository.
-   **The exe alone does not start the system** (「このexeだけあっても起動しない」): the engine binary
-   still needs the Python server/CLI in `terminal/` and a model installed in the model folder — step 2
-   does both.
+1. **Clone repository** — to step 2
 
-   To build it from source (CUDA 13.3 + the system MSVC, `q4_lite` geometry, sm_86):
+   or build it from source (CUDA 13.3 + the system MSVC, `q4_lite` geometry, sm_86):
 
    ```bat
    cmake -S engine -B engine/build-q4 -G Ninja -DCMAKE_BUILD_TYPE=Release ^
@@ -56,7 +53,7 @@ first run.
    default for the `q4_lite` geometry, so the Loop path (`--loop on`, `STRATA_LOOP_PREFILL_SINGLE`) is in
    the binary.
 
-2. **Install / serve a model** — either interactively:
+3. **Install / serve a model** — either interactively:
 
    ```bat
    START-HERE.bat
@@ -70,7 +67,7 @@ first run.
    .venv\Scripts\python.exe setup.py --family qwen4-35b-a3b --model UD-Q4_K_XL --yes --no-tui
    ```
 
-3. **Run the server** — the install writes `terminal/run-<model>.bat` and `terminal/strata-<model>.json`.
+4. **Run the server** — the install writes `terminal/run-<model>.bat` and `terminal/strata-<model>.json`.
    Double-click the batch (waits for a free port, starts, opens the web UI), or run the server directly:
 
    ```bat
@@ -78,7 +75,7 @@ first run.
    .venv\Scripts\python.exe strata.py serve --config strata-<model>.json
    ```
 
-4. **API**: the server prints its address (default `http://127.0.0.1:8080/v1`), an OpenAI- and
+5. **API**: the server prints its address (default `http://127.0.0.1:8080/v1`), an OpenAI- and
    Anthropic-compatible endpoint, and a small web UI on `/`. The model id and the API key are whatever
    the install wrote into the run config.
 
