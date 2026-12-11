@@ -1,4 +1,5 @@
 # Quick benchmark of the recovered local model (owner's request, 2026-12-10): prefill + decode tok/s.
+# Run: python terminal/tools/bench_recovered_speed.py   (the server must answer on URL below)
 # The server answers non-stream with a `timings` block (prompt_per_second / predicted_per_second), so this
 # reads that directly - same numbers the app's own bench uses.
 import json, time, urllib.request

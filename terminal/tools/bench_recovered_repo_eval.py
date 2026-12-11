@@ -8,7 +8,7 @@ if hasattr(sys.stdout, "reconfigure"):
 #      Scored by a keyword rubric: each required fact the answer contains scores 1.
 #   B) Fix requests: small, self-contained coding tasks with a verifiable behaviour; the model's code is
 #      exec'd and checked against assertions (applies-clean + passes = correct).
-# Run: python terminal/_bench_repo_eval.py
+# Run: python terminal/tools/bench_recovered_repo_eval.py
 import json, time, urllib.request
 
 URL = "http://127.0.0.1:11072/v1/chat/completions"

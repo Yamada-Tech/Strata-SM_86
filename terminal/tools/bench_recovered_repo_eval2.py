@@ -4,7 +4,7 @@
 #           structural rubric, with the model's own output shown for review.
 #   Part E: engine C++ - the model writes small self-contained C++; compiled with a C++ compiler found on
 #           PATH (cl / g++ / clang++) and run against assertions; marked untested if no compiler is found.
-# Run: python terminal/_bench_repo_eval2.py
+# Run: python terminal/tools/bench_recovered_repo_eval2.py
 #
 # 2026-12-10 follow-up: node/npx and a C++ compiler are NOT on this machine's PATH (node lives under the
 # app's npm dir; MSVC cl lives in the VS install).  Both parts now search the known locations and fall back

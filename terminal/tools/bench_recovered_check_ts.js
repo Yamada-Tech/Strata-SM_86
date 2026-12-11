@@ -1,3 +1,4 @@
+// Run: node terminal/tools/bench_recovered_check_ts.js   (Part D of the second repo eval; the model's TS answer)
 function normalizeShardName(name) {
   return name
     .toLowerCase()

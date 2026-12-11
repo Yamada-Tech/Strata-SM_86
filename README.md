@@ -210,6 +210,11 @@ See `docs/MAC.md`.
 - **Engine build**: `terminal/strata.exe` is the `q4_lite` / sm_86 build with `STRATA_WITH_LOOP` on, built
   with CUDA 13.3 + the system MSVC and `STRATA_BUILD_HY4_FLASH=OFF` (the HY4-Flash GGUF CUDA engine's CCCL
   headers fail MSVC's traditional preprocessor). It has not been run through `python tools/check`.
+- **Model-quality benchmarks** (`terminal/tools/`, kept out of the fast checks): the recovered-model speed and
+  accuracy scripts - `bench_recovered_speed.py` (prefill/decode tok/s against a running server),
+  `bench_recovered_repo_eval.py` and `bench_recovered_repo_eval2.py` (repo-understanding, TypeScript and
+  engine-C++ evals with rubric scoring) and `bench_recovered_check_ts.js` (the TypeScript answer of the
+  second eval, runnable with `node`). They print their own numbers; run them against a serving model.
 - **Project state**: `.ai_note.md` (workspace root) is the shared handoff document for the AI assistants
   working here — read it before changing anything.
 
