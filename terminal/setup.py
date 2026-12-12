@@ -12030,13 +12030,20 @@ def qwen4_gguf_have(a, dst: Path, size) -> bool:
     return bool(done(dst) or getattr(a, "gguf_dir", None) or size is None or dst.stat().st_size == size)
 
 
-def qwen4_ext_trunk(model: str) -> str:
+def qwen4_ext_variant_name(model: str, variant: str | None = None) -> str:
+    """A file-safe external-repository variant name, used where several quant variants share one repository."""
+    repo = qwen4_family.external_repo(model) or ""
+    name = variant or qwen4_family.external_variant(model) or _EXT_CHOICE.get("variant") or ""
+    safe = re.sub(r"[^A-Za-z0-9._-]+", "-", name).strip("-").lower()
+    return f"{repo.replace('/', '-').lower()}-{safe}" if safe else repo.replace("/", "-").lower()
+
+
+def qwen4_ext_trunk(model: str, variant: str | None = None) -> str:
     """The prepared trunk view's file name of an external repository (`--model hf:owner/repo` or a page URL):
     `trunk40-<owner>-<repo>.gguf`, the same shape as qwen4_family.gguf_trunk_view but named after the repository -
     one folder may hold models from several repositories, and the pinned quant's trunk40.gguf belongs to none of
     them.  (A pinned quant's own view is gguf_trunk_view; a shared folder keeps every one.)"""
-    repo = qwen4_family.external_repo(model) or ""
-    safe = re.sub(r"[^A-Za-z0-9._-]+", "-", repo).strip("-").lower()
+    safe = qwen4_ext_variant_name(model, variant)
     return qwen4_family.GGUF_TRUNK_VIEW.replace(".gguf", f"-{safe}.gguf")
 
 
@@ -12427,7 +12434,7 @@ def install_qwen4_gguf(a, family, fam, gpu, hip, amd, cuda_tk, port, adopted, *,
         if own and not qwen4_gguf_have(a, p, files[r][1]):
             p = qwen4_gguf_own_file(r, folder, model) or p
         main_here = main_here and qwen4_gguf_have(a, p, files[r][1])
-    ext_trunk = (qwen4_ext_trunk(model) if ext_repo else None)                    # an external repository's own trunk view: named after the repository, never a pinned quant's trunk40 (one folder holds many models)
+    ext_trunk = (qwen4_ext_trunk(model, ext_variant) if ext_repo else None)       # the variant is in the name: IQ2_S and IQ3_S cannot reuse each other's trunk view
     mac_gguf = str(backend or "").lower() == "metal"                                # the Metal engine reads the draft layer as mtp-q2_0.gguf beside a runtime folder, not the CUDA-style mtp-rt: qwen4_gguf_metal_mtp
     defer_mtp = mtp_mode != "off" and qwen4_defer_drafter(a, mtp_mode, main_here)
     for r in roles:
@@ -12493,7 +12500,8 @@ def install_qwen4_gguf(a, family, fam, gpu, hip, amd, cuda_tk, port, adopted, *,
 
     step(6, "preparing the model for Strata")
     data, _ = data_folder_for(a)
-    pack = data / "packs" / tag.lower()
+    pack_tag = qwen4_ext_variant_name(model, ext_variant) if ext_repo else tag.lower()
+    pack = data / "packs" / pack_tag
     if prep != folder:
         prep.mkdir(parents=True, exist_ok=True)                  # ONE stable folder per build under Strata's models folder (not a new one per attempt)
         ok(f"prepared files go to {prep} (your folder is not written to)")
