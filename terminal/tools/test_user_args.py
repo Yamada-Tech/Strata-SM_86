@@ -279,16 +279,6 @@ class Qwen4ExternalRepo(unittest.TestCase):
     def test_multiple_external_variants_ask_in_interactive_setup(self):
         setup._EXT_LISTING.clear()
         setup._EXT_CHOICE.clear()
-
-    def test_external_variant_names_separate_trunk_and_pack(self):
-        url = "https://huggingface.co/ukisai/Swift-Qwen4-35B-A3B-GSQ-RCO-GGUF"
-        iq2 = setup.qwen4_ext_trunk(url, "Swift-Qwen4-35B-A3B-GSQ-RCO-IQ2_S")
-        iq3 = setup.qwen4_ext_trunk(url, "Swift-Qwen4-35B-A3B-GSQ-RCO-IQ3_S")
-        self.assertNotEqual(iq2, iq3)
-        self.assertIn("iq2_s", iq2)
-        self.assertIn("iq3_s", iq3)
-        self.assertEqual(setup.qwen4_ext_variant_name(url, "Swift-Qwen4-35B-A3B-GSQ-RCO-IQ3_S"),
-                     "ukisai-swift-qwen4-35b-a3b-gsq-rco-gguf-swift-qwen4-35b-a3b-gsq-rco-iq3_s")
         names = (
             "Swift-Qwen4-35B-A3B-GSQ-RCO-IQ2_S-00001-of-00002.gguf",
             "Swift-Qwen4-35B-A3B-GSQ-RCO-IQ2_S-00002-of-00002.gguf",
@@ -311,6 +301,23 @@ class Qwen4ExternalRepo(unittest.TestCase):
         finally:
             setup._EXT_LISTING.clear()
             setup._EXT_CHOICE.clear()
+
+    def test_external_variant_names_separate_trunk_and_pack(self):
+        """IQ2_S and IQ3_S of one repository must not share the prepared trunk view or the pack folder:
+        both names carry the variant (qwen4_ext_trunk, qwen4_ext_variant_name -> install_qwen4_gguf's pack_tag)."""
+        url = "https://huggingface.co/ukisai/Swift-Qwen4-35B-A3B-GSQ-RCO-GGUF"
+        iq2 = setup.qwen4_ext_trunk(url, "Swift-Qwen4-35B-A3B-GSQ-RCO-IQ2_S")
+        iq3 = setup.qwen4_ext_trunk(url, "Swift-Qwen4-35B-A3B-GSQ-RCO-IQ3_S")
+        self.assertNotEqual(iq2, iq3)
+        self.assertIn("iq2_s", iq2)
+        self.assertIn("iq3_s", iq3)
+        self.assertEqual(setup.qwen4_ext_variant_name(url, "Swift-Qwen4-35B-A3B-GSQ-RCO-IQ3_S"),
+                     "ukisai-swift-qwen4-35b-a3b-gsq-rco-gguf-swift-qwen4-35b-a3b-gsq-rco-iq3_s")
+        self.assertNotEqual(setup.qwen4_ext_variant_name(url, "Swift-Qwen4-35B-A3B-GSQ-RCO-IQ2_S"),
+                            setup.qwen4_ext_variant_name(url, "Swift-Qwen4-35B-A3B-GSQ-RCO-IQ3_S"))
+        # no variant named (nothing asked, no `#`): the repository alone, as before
+        setup._EXT_CHOICE.clear()
+        self.assertEqual(setup.qwen4_ext_variant_name(url), "ukisai-swift-qwen4-35b-a3b-gsq-rco-gguf")
 
     def test_the_urls_are_the_repositorys_own(self):
         with mock.patch.object(setup, "qwen4_ext_listing", return_value=dict(self.LISTING)):
