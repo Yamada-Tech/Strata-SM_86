@@ -18,6 +18,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tools"))
 import setup  # noqa: E402
 import strata_mcp  # noqa: E402
+import quantscope  # noqa: E402
 from serve import runconfig  # noqa: E402
 from serve.server import engine_args  # noqa: E402
 from strata_control import tune_apply, user_args  # noqa: E402
@@ -275,6 +276,32 @@ class Qwen4ExternalRepo(unittest.TestCase):
         self.assertIsNone(setup.qwen4_family.external_variant("hf:oracomputing/Qwen4-35B-A3B-Ora-GGUF"))
         self.assertIsNone(setup.qwen4_family.external_repo("UD-Q8_K_XL"))        # a build name is not one
 
+    def test_multiple_external_variants_ask_in_interactive_setup(self):
+        setup._EXT_LISTING.clear()
+        setup._EXT_CHOICE.clear()
+        names = (
+            "Swift-Qwen4-35B-A3B-GSQ-RCO-IQ2_S-00001-of-00002.gguf",
+            "Swift-Qwen4-35B-A3B-GSQ-RCO-IQ2_S-00002-of-00002.gguf",
+            "Swift-Qwen4-35B-A3B-GSQ-RCO-IQ3_S-00001-of-00002.gguf",
+            "Swift-Qwen4-35B-A3B-GSQ-RCO-IQ3_S-00002-of-00002.gguf",
+        )
+        sources = [quantscope.Source(name, 1000, url="https://example.test/" + name) for name in names]
+        try:
+            with mock.patch.object(quantscope, "resolve", return_value=sources):
+                with mock.patch.object(setup, "ask", return_value="2") as ask:
+                    listing = setup.qwen4_ext_listing(
+                        "https://huggingface.co/ukisai/Swift-Qwen4-35B-A3B-GSQ-RCO-GGUF",
+                        yes=False)
+            self.assertEqual(listing["shard1"][0],
+                             "Swift-Qwen4-35B-A3B-GSQ-RCO-IQ3_S-00001-of-00002.gguf")
+            ask.assert_called_once_with(
+                "Which model variant?", ["1", "2"], "1", False)
+            self.assertEqual(setup._EXT_CHOICE["variant"],
+                             "Swift-Qwen4-35B-A3B-GSQ-RCO-IQ3_S")
+        finally:
+            setup._EXT_LISTING.clear()
+            setup._EXT_CHOICE.clear()
+
     def test_the_urls_are_the_repositorys_own(self):
         with mock.patch.object(setup, "qwen4_ext_listing", return_value=dict(self.LISTING)):
             urls = {r: setup.qwen4_gguf_urls(r, self.URL) for r in ("shard1", "shard2", "mmproj")}
@@ -299,7 +326,7 @@ class Qwen4ExternalRepo(unittest.TestCase):
         # (qwen4_ext_listing, patched here) and stops when a question has nobody to answer (EOFError) - the install
         # went on into its own steps, which is what the routing bought. The signed feed's look-up (github.com) is
         # not this test's subject and is stubbed away.
-        with mock.patch.object(setup, "qwen4_ext_listing", return_value=dict(self.LISTING)):
+        with mock.patch.object(setup, "qwen4_ext_listing", return_value=dict(self.LISTING)) as listing:
             with mock.patch.object(setup, "engine_step", return_value=(None, Path("."), {"component": "missing"}, {}, None, "none")):
                 with mock.patch.object(setup, "feed_models_setup", return_value=None):
                     with mock.patch.object(setup, "input", side_effect=EOFError):
@@ -308,6 +335,7 @@ class Qwen4ExternalRepo(unittest.TestCase):
         self.assertIn("external repository: oracomputing/Qwen4-35B-A3B-Ora-GGUF", out, out)   # install_qwen4 recognised it
         self.assertNotIn("is a size of", out, out)
         self.assertIn("input ended", out, out)                                                # it stopped at a question, not at the routing
+        listing.assert_any_call("hf:oracomputing/Qwen4-35B-A3B-Ora-GGUF", yes=False)
 
     def test_external_urls_prefers_the_listing_url(self):
         F = setup.qwen4_family

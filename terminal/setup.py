@@ -11885,10 +11885,10 @@ _EXT_CHOICE: dict = {}                             # the variant asked for this 
 _EXT_WHY: dict = {}                                # why the last qwen4_ext_listing call gave nothing: {"repo": ..., "text": sentence}, read by the caller's fail()
 
 
-def qwen4_ext_listing(model: str | None, variant: str | None = None) -> dict | None:
+def qwen4_ext_listing(model: str | None, variant: str | None = None, yes: bool = True) -> dict | None:
     """The model files of an external repository (`--model hf:owner/repo[#<variant>]` or a Hugging Face page URL; qwen4_family.external_repo / external_variant):
     {"shard1"|"shard2"|"mmproj": (name, size, url), "_base": <resolve/ URL>, "_variants": tuple}.  Read once, with the repository's own variant when the
-    person did not name one (the only variant; several: the first by name order, said, and `#<variant>` names another).  None when the repository holds no
+    person did not name one (the only variant; several: the person chooses in an interactive setup, `#<variant>` names one, and `--yes` takes the first).  None when the repository holds no
     installable GGUF or cannot be reached (the reason goes into _EXT_WHY; the caller fails with one plain sentence)."""
     repo = qwen4_family.external_repo(model)
     if not repo:
@@ -11923,15 +11923,24 @@ def qwen4_ext_listing(model: str | None, variant: str | None = None) -> dict | N
         return any(re.search(r"-0000(\d+)-of-", n.lower()) for n in names)
 
     want = (variant or "").strip()
+    installable = sorted(v for v, names in shards.items() if has_shards(list(names)))
     if want and want in shards and has_shards(list(shards[want])):
         pass
-    elif len(shards) == 1 and has_shards(list(next(iter(shards.values())))):
-        want = next(iter(shards))
+    elif len(installable) == 1:
+        want = installable[0]
     elif want:
         fail(f"{repo} has no {variant} build", "variants: " + ", ".join(sorted(shards)))
-    else:
-        want = next((v for v in sorted(shards) if has_shards(list(shards[v]))), sorted(shards)[0])
+    elif yes:
+        want = installable[0] if installable else sorted(shards)[0]
         say(f"  {repo}: using its {want} variant (the first of {', '.join(sorted(shards))}; name another with --model {qwen4_family.external_repo(model)}#<variant>).")
+    elif installable:
+        say(f"  {repo}: several model variants are available:")
+        for i, name in enumerate(installable, 1):
+            say(f"  {i}) {name}")
+        want = installable[int(ask("Which model variant?", [str(i) for i in range(1, len(installable) + 1)],
+                                   "1", yes)) - 1]
+    else:
+        want = sorted(shards)[0]
     _EXT_CHOICE.clear()
     _EXT_CHOICE.update(repo=repo, variant=want)
     chosen: dict = {"_base": f"{hf_endpoint()}/{repo}/resolve/main", "_variants": tuple(sorted(gguf))}
@@ -12989,7 +12998,7 @@ def install_qwen4(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted):
     ext_model = model                                                     # the --model string as typed (a URL / hf:owner/repo); model is the resolved repository
     external = bool(model and qwen4_family.external_repo(model))        # --model hf:owner/repo (or a Hugging Face page URL): the files come from that repository, not from the pinned table
     if external:
-        ext = qwen4_ext_listing(model)
+        ext = qwen4_ext_listing(model, yes=a.yes)
         if not ext:
             fail(f"{qwen4_family.external_repo(model) or model} "
                  + _EXT_WHY.get("text", "holds no Qwen4-35B-A3B GGUF files (or the repository cannot be reached)"),
