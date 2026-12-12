@@ -150,6 +150,8 @@ them and asks which one (`install another model` reopens setup). The full option
 | `--custom-label <name>` | With `--gguf-dir`: your own model files (a fine-tune, a merge). |
 | `--source` / `--set-source` | Download source: `auto`, `huggingface`, `modelscope`. |
 | `--inspect <source> [variant]` | Read a repository's listing without installing anything. |
+| `--delete-model [MODEL]` | Take one installed model off this PC: the files setup downloaded and prepared for it (tens of GB) and its run settings. Without `MODEL` it lists what is installed and asks. The run shows its plan first, and the answer's default is NO — `--delete-model NAME --yes` is the one way to say it up front. A file another installed model uses stays (shard 2 and the picture reader are one file for every quant), and nothing is deleted while a model is serving. |
+| `--keep-files` | With `--delete-model`: the model's run settings only, its files stay. |
 | `--prebuilt <url-or-dir>` | Where the ready-made engine is, if the download should not be used. |
 | `--cuda <version>` | NVIDIA: the CUDA toolkit of this model's engine: `12`, `13`, `auto` (default). |
 | `--output jsonl` | Machine-readable setup output (use with `--yes --no-start`). |

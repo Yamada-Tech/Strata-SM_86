@@ -8790,6 +8790,84 @@ def retired_configs() -> list:
     return [p for p in sorted(model_config_files(home())) if model_config(p) and retired.config_file_reason(p)]
 
 
+def deletable_configs() -> list:
+    """The installed models `--delete-model` can pick: this folder's run configs (newest first), with a custom build left
+    out - its files are the person's own, and `strata models remove` is the command for those."""
+    return [p for p in installed_configs() if not config_is_custom(p)]
+
+
+def delete_model_step(a) -> int:
+    """`START-HERE.bat --delete-model [MODEL]` (and `./setup.sh --delete-model`): take one installed model off the disk
+    (strata_control/models_delete.py) - the files setup downloaded and prepared for it, and its run settings.
+
+    Nothing is deleted until a person said yes.  A name with `--yes` is the one answer that is taken as the whole yes;
+    every other way asks, and the question's default is NO (the recommended answer of a delete is to leave the model alone,
+    unlike an install).  `--keep-files` deletes the settings only, which is what `strata models reset` does.  Files another
+    installed model names - shard 2 (the PLE table) and the picture reader, one file for every quant of a family - stay,
+    and the plan says why.  A serving engine is never stopped here: the run stops with the one command that stops it."""
+    from strata_control import models_delete, presets, profiles, updater
+    data, _ = data_folder_in_place()
+    have = deletable_configs()
+    if not have:
+        say("No model is installed here, so there is nothing to delete.")
+        return 0
+    wanted = str(getattr(a, "delete_model", "") or "").strip()
+    if wanted:
+        picked = [p for p in have if models_delete.matches(wanted, p, models_delete.read_json(p))]
+        if not picked:
+            names = ", ".join(sorted({models_delete.tag_of(p) for p in have}))
+            say(f"  {wanted} is not installed here (installed: {names}).")
+            return 1
+    elif a.yes:
+        # `--yes` names nothing: an agent's "yes" must not choose which model of the person's loses tens of GB
+        names = ", ".join(sorted({models_delete.tag_of(p) for p in have}))
+        say(f"  --delete-model --yes needs a name, so nothing was deleted (installed: {names}).")
+        say(f"  Run it again as --delete-model <name> --yes, or without --yes to choose from the list.")
+        return 1
+    else:
+        say("Which model do you want off this PC?")
+        for i, c in enumerate(have, 1):
+            say(f"  {i}) {models_delete.tag_of(c)}")
+        picked = [have[int(ask("Which model?", [str(i) for i in range(1, len(have) + 1)], "1", False)) - 1]]
+    cfg_path = picked[0]
+    keep_files = bool(getattr(a, "keep_files", False))
+    plan = models_delete.plan(cfg_path, data=data, configs=have, keep_files=keep_files,
+                              setup_module=sys.modules[__name__], presets_module=presets, profiles_module=profiles)
+    if plan.get("refused"):
+        say(f"  {plan['model']}: {plan['refused']}.")
+        return 1
+    say()
+    say(f"{models_delete.tag_of(cfg_path)} - {data}")
+    say(models_delete.words(plan))
+    serving = updater.serving_now()
+    if serving:
+        say()
+        warn(models_delete.serving_words(serving))
+        return 1
+    if not (wanted and a.yes):
+        say()
+        if ask("Delete it?" if not keep_files else "Delete its settings and keep the files?",
+               ["yes", "no"], "no", False, shown="no") != "yes":
+            say("Nothing was deleted.")
+            return 0
+    result = models_delete.apply(cfg_path, data=data, configs=have, keep_files=keep_files,
+                                 setup_module=sys.modules[__name__], presets_module=presets, profiles_module=profiles,
+                                 launch_dir=_launch_dir())
+    say()
+    say(models_delete.words(result, True))
+    return 1 if result.get("failed") else 0
+
+
+def _launch_dir():
+    """The folder of `strata launch`'s own run configs, for model_reset to forget the thinking level they carry; None when
+    the Terminal's launch part is not here (a checkout without it, a packaged app)."""
+    try:
+        from strata_cli.launch.runner import launch_dir
+        return launch_dir(create=False)
+    except Exception:                                      # noqa: BLE001 - a nicety of a reset, never a reason to stop
+        return None
+
+
 def source_version() -> str:
     """The engine version the source tree builds (CMakeLists.txt's project version).  "0" when there is none to read: the packaged
     Terminal carries no CMakeLists.txt (it ships VERSION and BUNDLE.json), and a missing file was a FileNotFoundError out of
@@ -14814,6 +14892,17 @@ def main() -> int:
     ap.add_argument("--prepare-pack", metavar="PACK_DIR",
                     help="only build the pack of the GGUF files in --gguf-dir into PACK_DIR (what `strata launch` runs for an Intel Arc card): "
                          "fetches llama.cpp's gguf-py by itself, runs tools/iq_pack.py, changes nothing else")
+    ap.add_argument("--delete-model", nargs="?", const="", default=None, metavar="MODEL",
+                    help="take one installed model off this PC: the files setup downloaded and prepared for it (the shards, "
+                         "the trunk view, the pack, the draft layer, the picture reader) and its run settings. Without MODEL "
+                         "it lists what is installed and asks which one. The run shows its plan and asks, and the answer's "
+                         "default is NO (`--delete-model NAME --yes` is the one way to say it up front). A file another "
+                         "installed model uses - shard 2 and the picture reader are one file for every quant of a family - "
+                         "stays, and the plan says why. Nothing is deleted while a model is serving, and your own model "
+                         "files (--gguf-dir, a custom build) are never deleted: `strata models remove` is for those.")
+    ap.add_argument("--keep-files", action="store_true",
+                    help="with --delete-model: the model's run settings only (with its presets and its saved tuning), its "
+                         "files stay - what `strata models reset` does")
     ap.add_argument("--inspect", nargs="+", metavar=("SOURCE", "VARIANT"),
                     help="what a GGUF is and whether Strata runs it, from its headers only (no download): a file, a "
                          "folder, a URL, ms:owner/repo (ModelScope) or hf:owner/repo, and optionally a variant name")
@@ -14949,6 +15038,10 @@ def main() -> int:
         if not inspect_py.is_file():
             inspect_py = ROOT.parent / "tools" / "strata_inspect.py"
         sys.exit(subprocess.run([sys.executable, str(inspect_py), *a.inspect[:2]]).returncode)
+    if a.keep_files and a.delete_model is None:
+        ap.error("--keep-files goes with --delete-model: it keeps the model's files and removes its settings only")
+    if a.delete_model is not None:                     # one model off the disk (strata_control/models_delete.py): a job of
+        return delete_model_step(a)                    # its own, so no engine, no card look-up and no start come with it
     if sys.platform == "darwin":
         if a.family in HY4_FAMILIES or (not a.family and a.model in HY4_FAMILIES["hy4-flash"]["models"]):
             return mac_hy4_setup(a)

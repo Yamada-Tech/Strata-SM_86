@@ -85,6 +85,17 @@ It is a read-only check of the installed engine parts (it changes nothing): whic
 needs, and whether they are there. `strata doctor --live` also asks the computer which graphics cards it sees and compares
 them with the cards the model is set to use; `--output json` prints the same as data. Put its output into a bug report.
 
+**I need the disk space back: take a model off the PC.**
+`START-HERE.bat --delete-model` (Windows) or `./setup.sh --delete-model` (Linux) lists what is installed, asks which one,
+and shows what would go and how many GB it gives back before it asks. The answer's default is NO. `--delete-model
+UD-Q8_K_XL --yes` says it up front, for a script. It removes the model's own files - its shards, the prepared trunk view,
+its pack, the draft layer built for it, the Loop file - with its run settings, presets and saved tuning, and keeps a copy
+of the settings in `strata-<model>.json.reset-<time>.bak`. Files two sizes share stay: shard 2 (the PLE table), the
+picture reader, the expert profile and Loop are one file for every quant of a family, and the plan lists them with the
+reason. Nothing is deleted while a model is serving: `strata launch --stop` first. `--delete-model NAME --keep-files`
+removes the settings only, which is `strata models reset`. Your own files (`--gguf-dir`, a custom build) are never
+deleted: `strata models remove` takes those off Strata's list.
+
 ## While installing or starting
 
 **My PC froze, or got very slow, the first time Strata started.**
